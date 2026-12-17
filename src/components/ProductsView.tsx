@@ -1,0 +1,1546 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { api } from '../api/client';
+import type { Brand, Category, Product, ProductBarcode, ProductPresentation, BarcodeLookupResult } from '../types';
+import {
+  Package,
+  Plus,
+  Search,
+  Edit2,
+  CheckCircle,
+  XCircle,
+  AlertCircle,
+  RefreshCw,
+  Barcode as BarcodeIcon,
+  Layers,
+  Trash2,
+  ScanLine,
+  AlertTriangle,
+  Image as ImageIcon,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+} from 'lucide-react';
+
+const COMMON_BASE_UNITS = [
+  'unidad',
+  'frasco',
+  'cápsula',
+  'tableta',
+  'sobre',
+  'botella',
+  'bolsa',
+  'pomo',
+  'caja',
+  'ml',
+  'gramo',
+];
+
+const BARCODE_TYPES = ['EAN-13', 'EAN-8', 'UPC', 'CODE-128', 'INTERNAL', 'OTHER'];
+
+// Auto-detección inteligente del tipo de código de barras para que el usuario no tenga que elegirlo
+function detectBarcodeType(code: string): string {
+  const clean = code.trim();
+  if (/^PRD-\d+$/i.test(clean)) return 'INTERNAL';
+  if (/^\d{13}$/.test(clean)) return 'EAN-13';
+  if (/^\d{8}$/.test(clean)) return 'EAN-8';
+  if (/^\d{12}$/.test(clean)) return 'UPC';
+  if (/^[A-Za-z0-9\-_.]+$/i.test(clean)) return 'CODE-128';
+  return 'OTHER';
+}
+
+export const ProductsView: React.FC = () => {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [brands, setBrands] = useState<Brand[]>([]);
+
+  // Filtros y búsqueda
+  const [search, setSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('');
+  const [selectedBrand, setSelectedBrand] = useState<string>('');
+  const [selectedActive, setSelectedActive] = useState<string>('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Modal para ver presentaciones de un producto
+  const [viewingPresentationsProduct, setViewingPresentationsProduct] = useState<Product | null>(null);
+
+  // Modal de escáner / consulta rápida externa
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [scanResult, setScanResult] = useState<BarcodeLookupResult | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+
+  // Modal de Crear / Editar Producto
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
+
+  // Escáner de código de barras en formulario de creación
+  const [formScanInput, setFormScanInput] = useState('');
+  const [isFormScanning, setIsFormScanning] = useState(false);
+  const [formScanStatus, setFormScanStatus] = useState<'idle' | 'available' | 'duplicate'>('idle');
+  const [duplicateProduct, setDuplicateProduct] = useState<Product | null>(null);
+  const [duplicateMatchedBarcode, setDuplicateMatchedBarcode] = useState('');
+  const scanInputRef = useRef<HTMLInputElement>(null);
+
+  // Campos principales del formulario
+  const [name, setName] = useState('');
+  const [internalCode, setInternalCode] = useState('');
+  const [categoryId, setCategoryId] = useState<string>('');
+  const [brandId, setBrandId] = useState<string>('');
+  const [description, setDescription] = useState('');
+  const [baseUnit, setBaseUnit] = useState('unidad');
+  const [publicPrice, setPublicPrice] = useState<number | string>('35.00');
+  const [cost, setCost] = useState<number | string>('22.00');
+  const [minimumStock, setMinimumStock] = useState<number | string>('10');
+  const [tracksExpiration, setTracksExpiration] = useState(false);
+  const [allowsFractionalSale, setAllowsFractionalSale] = useState(false);
+  const [active, setActive] = useState(true);
+
+  // Colecciones anidadas
+  const [barcodes, setBarcodes] = useState<ProductBarcode[]>([]);
+  const [presentations, setPresentations] = useState<ProductPresentation[]>([]);
+
+  // Subida de imagen
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [removeImage, setRemoveImage] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const loadInitialData = async () => {
+    try {
+      const [catsRes, brandsRes] = await Promise.all([
+        api.getCategories(),
+        api.getBrands(),
+      ]);
+      setCategories(catsRes.categories);
+      setBrands(brandsRes.brands);
+    } catch (err: any) {
+      console.error('Error loading metadata:', err);
+    }
+  };
+
+  const fetchProducts = async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const res = await api.getProducts({
+        search,
+        category_id: selectedCategory,
+        brand_id: selectedBrand,
+        active: selectedActive,
+      });
+      setProducts(res.products);
+    } catch (err: any) {
+      setError(err.message || 'Error al cargar productos');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadInitialData();
+  }, []);
+
+  useEffect(() => {
+    fetchProducts();
+  }, [search, selectedCategory, selectedBrand, selectedActive]);
+
+  const handleOpenCreate = () => {
+    setEditingProduct(null);
+    setName('');
+    setInternalCode('');
+    setCategoryId(categories.length > 0 ? String(categories[0].id) : '');
+    setBrandId('');
+    setDescription('');
+    setBaseUnit('unidad');
+    setPublicPrice('35.00');
+    setCost('22.00');
+    setMinimumStock('10');
+    setTracksExpiration(false);
+    setAllowsFractionalSale(false);
+    setActive(true);
+    setShowAdvancedOptions(false);
+
+    // Plantilla inicial de código y presentación
+    setBarcodes([
+      { barcode: '', barcode_type: 'EAN-13', is_primary: true, active: true },
+    ]);
+    setPresentations([
+      {
+        name: 'Unidad',
+        quantity_in_base_units: 1,
+        price: 35.0,
+        cost: 22.0,
+        barcode: '',
+        can_be_sold: true,
+        active: true,
+      },
+    ]);
+
+    setFormError(null);
+    setFormScanInput('');
+    setFormScanStatus('idle');
+    setDuplicateProduct(null);
+    setImagePreview(null);
+    setImageFile(null);
+    setRemoveImage(false);
+    setImageError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    setIsModalOpen(true);
+
+    setTimeout(() => {
+      scanInputRef.current?.focus();
+    }, 150);
+  };
+
+  const handleOpenEdit = (p: Product) => {
+    setEditingProduct(p);
+    setName(p.name);
+    setInternalCode(p.internal_code);
+    setCategoryId(p.category ? String(p.category.id) : '');
+    setBrandId(p.brand ? String(p.brand.id) : '');
+    setDescription(p.description || '');
+    setBaseUnit(p.base_unit);
+    setPublicPrice(p.public_price);
+    setCost(p.cost);
+    setMinimumStock(p.minimum_stock);
+    setTracksExpiration(p.tracks_expiration);
+    setAllowsFractionalSale(p.allows_fractional_sale);
+    setActive(p.active);
+    setShowAdvancedOptions(false);
+
+    setBarcodes(
+      p.barcodes && p.barcodes.length > 0
+        ? p.barcodes.map((b) => ({ ...b }))
+        : [{ barcode: '', barcode_type: 'EAN-13', is_primary: true, active: true }]
+    );
+
+    setPresentations(
+      p.presentations && p.presentations.length > 0
+        ? p.presentations.map((pr) => ({ ...pr }))
+        : [
+            {
+              name: 'Unidad',
+              quantity_in_base_units: 1,
+              price: p.public_price,
+              cost: p.cost,
+              barcode: '',
+              can_be_sold: true,
+              active: true,
+            },
+          ]
+    );
+
+    setFormError(null);
+    setFormScanInput('');
+    setFormScanStatus('idle');
+    setDuplicateProduct(null);
+    setImagePreview(p.image_url || null);
+    setImageFile(null);
+    setRemoveImage(false);
+    setImageError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    setIsModalOpen(true);
+  };
+
+  // Verificación de código de barras en formulario con escáner HID
+  const handleCheckFormBarcode = async (codeToCheck?: string) => {
+    const raw = codeToCheck !== undefined ? codeToCheck : formScanInput;
+    const code = raw.trim();
+    if (!code) return;
+
+    setIsFormScanning(true);
+    setFormScanStatus('idle');
+    setDuplicateProduct(null);
+
+    const detectedType = detectBarcodeType(code);
+
+    try {
+      const res = await api.lookupBarcode(code);
+      // El código ya existe en el catálogo
+      setDuplicateProduct(res.product);
+      setDuplicateMatchedBarcode(res.matched_barcode);
+      setFormScanStatus('duplicate');
+    } catch {
+      // 404: ¡Código disponible!
+      setFormScanStatus('available');
+      setDuplicateProduct(null);
+
+      // Asignar automáticamente como código de barras principal con el tipo auto-detectado
+      setBarcodes((prev) => {
+        if (prev.length === 0) {
+          return [{ barcode: code, barcode_type: detectedType, is_primary: true, active: true }];
+        }
+        const updated = [...prev];
+        updated[0] = { ...updated[0], barcode: code, barcode_type: detectedType, is_primary: true };
+        return updated;
+      });
+    } finally {
+      setIsFormScanning(false);
+    }
+  };
+
+  const handleFormScanKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleCheckFormBarcode();
+    }
+  };
+
+  const handleSetNoCommercialBarcode = () => {
+    setFormScanStatus('available');
+    setDuplicateProduct(null);
+    setFormScanInput('');
+    setBarcodes([
+      { barcode: '', barcode_type: 'INTERNAL', is_primary: true, active: true },
+    ]);
+  };
+
+  // Manejo de imagen
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImageError(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const validTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!validTypes.includes(file.type)) {
+      setImageError('Solo se permiten imágenes en formato JPG, PNG o WEBP.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    const maxSize = 5 * 1024 * 1024; // 5 MB
+    if (file.size > maxSize) {
+      setImageError('La imagen no debe superar los 5 MB.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    setImageFile(file);
+    setRemoveImage(false);
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setImagePreview(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemoveImage = () => {
+    setImageFile(null);
+    setImagePreview(null);
+    setRemoveImage(true);
+    setImageError(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  // Presentaciones
+  const handleAddPresentation = () => {
+    setPresentations([
+      ...presentations,
+      {
+        name: '',
+        quantity_in_base_units: 1,
+        price: Number(publicPrice) || 0,
+        cost: Number(cost) || 0,
+        barcode: '',
+        can_be_sold: true,
+        active: true,
+      },
+    ]);
+  };
+
+  const handleRemovePresentation = (index: number) => {
+    const pres = presentations[index];
+    if (pres.id) {
+      setPresentations(
+        presentations.map((p, i) => (i === index ? { ...p, _destroy: true } : p))
+      );
+    } else {
+      setPresentations(presentations.filter((_, i) => i !== index));
+    }
+  };
+
+  // Códigos de barras adicionales
+  const handleAddBarcode = () => {
+    setBarcodes([
+      ...barcodes,
+      { barcode: '', barcode_type: 'EAN-13', is_primary: false, active: true },
+    ]);
+  };
+
+  const handleRemoveBarcode = (index: number) => {
+    const b = barcodes[index];
+    if (b.id) {
+      setBarcodes(barcodes.map((item, i) => (i === index ? { ...item, _destroy: true } : item)));
+    } else {
+      setBarcodes(barcodes.filter((_, i) => i !== index));
+    }
+  };
+
+  const handleSetPrimaryBarcode = (index: number) => {
+    setBarcodes(
+      barcodes.map((b, i) => ({
+        ...b,
+        is_primary: i === index,
+      }))
+    );
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setFormError('El nombre del producto es obligatorio');
+      return;
+    }
+    if (!categoryId) {
+      setFormError('Debes seleccionar una categoría');
+      return;
+    }
+    if (formScanStatus === 'duplicate') {
+      setFormError('El código de barras ingresado ya pertenece a otro producto. Modifíquelo antes de guardar.');
+      return;
+    }
+
+    setIsSaving(true);
+    setFormError(null);
+
+    const payload = {
+      name: name.trim(),
+      internal_code: internalCode.trim() || undefined,
+      category_id: Number(categoryId),
+      brand_id: brandId ? Number(brandId) : null,
+      description: description.trim() || null,
+      base_unit: baseUnit.trim(),
+      public_price: Number(publicPrice),
+      cost: Number(cost),
+      minimum_stock: Number(minimumStock) || 0,
+      tracks_expiration: tracksExpiration,
+      allows_fractional_sale: allowsFractionalSale,
+      active,
+      product_barcodes_attributes: barcodes
+        .filter((b) => (b.barcode && b.barcode.trim() !== '') || b._destroy)
+        .map((b) => ({
+          id: b.id,
+          barcode: b.barcode?.trim(),
+          barcode_type: b.barcode_type || detectBarcodeType(b.barcode || ''),
+          is_primary: b.is_primary,
+          active: b.active,
+          _destroy: b._destroy,
+        })),
+      product_presentations_attributes: presentations
+        .filter((pr) => (pr.name && pr.name.trim() !== '') || pr._destroy)
+        .map((pr) => ({
+          id: pr.id,
+          name: pr.name.trim(),
+          quantity_in_base_units: Number(pr.quantity_in_base_units),
+          price: Number(pr.price),
+          cost: Number(pr.cost) || 0,
+          barcode: pr.barcode ? pr.barcode.trim() : null,
+          can_be_sold: pr.can_be_sold,
+          active: pr.active,
+          _destroy: pr._destroy,
+        })),
+    };
+
+    if (imageFile && imagePreview) {
+      (payload as any).image = imagePreview;
+    } else if (removeImage) {
+      (payload as any).remove_image = true;
+    }
+
+    try {
+      if (editingProduct) {
+        await api.updateProduct(editingProduct.id, payload);
+      } else {
+        await api.createProduct(payload);
+      }
+
+      setIsModalOpen(false);
+      fetchProducts();
+    } catch (err: any) {
+      setFormError(err.message || 'Error al guardar el producto');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleActive = async (p: Product) => {
+    const actionText = p.active ? 'desactivar' : 'activar';
+    if (!window.confirm(`¿Estás seguro de ${actionText} el producto "${p.name}"?`)) {
+      return;
+    }
+
+    try {
+      if (p.active) {
+        await api.deleteProduct(p.id);
+      } else {
+        await api.updateProduct(p.id, { active: true });
+      }
+      fetchProducts();
+    } catch (err: any) {
+      alert(err.message || 'Error al actualizar estado del producto');
+    }
+  };
+
+  const handleSearchBarcode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!barcodeInput.trim()) return;
+
+    setIsScanning(true);
+    setScanError(null);
+    setScanResult(null);
+
+    try {
+      const res = await api.lookupBarcode(barcodeInput.trim());
+      setScanResult(res);
+    } catch (err: any) {
+      setScanError(err.message || 'Código de barras no encontrado');
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  return (
+    <div className="catalog-container">
+      {/* Encabezado limpio y luminoso */}
+      <div className="catalog-header-clean">
+        <div>
+          <h2 className="catalog-header-title">Productos del Catálogo</h2>
+          <p className="catalog-header-desc">
+            Administración de productos naturales, precios y presentaciones.
+          </p>
+        </div>
+        <div className="catalog-header-actions">
+          <button
+            onClick={() => {
+              setIsScannerOpen(true);
+              setScanResult(null);
+              setScanError(null);
+              setBarcodeInput('');
+            }}
+            className="btn-lg-secondary"
+            title="Consultar producto por código de barras"
+          >
+            <ScanLine size={18} />
+            <span>Consultar Barcode</span>
+          </button>
+          <button onClick={handleOpenCreate} className="btn-lg-primary" id="btn-create-product">
+            <Plus size={18} />
+            <span>+ Nuevo producto</span>
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="alert-error">
+          <AlertCircle size={18} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Barra de Búsqueda y Filtros Simplificados */}
+      <div className="catalog-toolbar-clean">
+        <div className="catalog-search-clean">
+          <Search size={18} className="catalog-search-icon" />
+          <input
+            type="text"
+            className="catalog-search-input"
+            placeholder="Buscar producto, código o código de barras..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+
+        <div className="catalog-filters-clean">
+          {/* Píldoras de estado: Todos, Activos, Inactivos */}
+          <div className="filter-pills-row">
+            <button
+              type="button"
+              className={`filter-pill-btn ${selectedActive === '' ? 'active' : ''}`}
+              onClick={() => setSelectedActive('')}
+            >
+              Todos
+            </button>
+            <button
+              type="button"
+              className={`filter-pill-btn ${selectedActive === 'true' ? 'active' : ''}`}
+              onClick={() => setSelectedActive('true')}
+            >
+              Activos
+            </button>
+            <button
+              type="button"
+              className={`filter-pill-btn ${selectedActive === 'false' ? 'active' : ''}`}
+              onClick={() => setSelectedActive('false')}
+            >
+              Inactivos
+            </button>
+          </div>
+
+          <select
+            className="catalog-select-clean"
+            value={selectedCategory}
+            onChange={(e) => setSelectedCategory(e.target.value)}
+          >
+            <option value="">Todas las Categorías</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="catalog-select-clean"
+            value={selectedBrand}
+            onChange={(e) => setSelectedBrand(e.target.value)}
+          >
+            <option value="">Todas las Marcas</option>
+            {brands.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+
+          <button onClick={fetchProducts} className="btn-icon" title="Actualizar lista">
+            <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+          </button>
+        </div>
+      </div>
+
+      {/* Tabla Limpia y Legible de Productos */}
+      <div className="products-card-table">
+        <table className="products-table-clean">
+          <thead>
+            <tr>
+              <th style={{ width: '64px', textAlign: 'center' }}>Imagen</th>
+              <th>Código</th>
+              <th>Producto</th>
+              <th>Categoría</th>
+              <th>Precio</th>
+              <th>Stock</th>
+              <th>Estado</th>
+              <th style={{ textAlign: 'right' }}>Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {isLoading ? (
+              <tr>
+                <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
+                  Cargando productos...
+                </td>
+              </tr>
+            ) : products.length === 0 ? (
+              <tr>
+                <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
+                  No se encontraron productos con los filtros seleccionados.
+                </td>
+              </tr>
+            ) : (
+              products.map((p) => {
+                const primaryBarcode = p.barcodes?.find((b) => b.is_primary)?.barcode || p.barcodes?.[0]?.barcode;
+                const stockVal = p.current_stock ?? 0;
+                const minStock = p.minimum_stock || 0;
+
+                return (
+                  <tr key={p.id} className={!p.active ? 'row-inactive' : ''}>
+                    {/* Imagen o Emoji 📦 */}
+                    <td style={{ textAlign: 'center' }}>
+                      <div className="prod-thumb-box">
+                        {p.image_url ? (
+                          <img
+                            src={p.image_url}
+                            alt={p.name}
+                            className="prod-thumb-img"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <span className="prod-thumb-placeholder" title="Sin imagen">
+                            📦
+                          </span>
+                        )}
+                      </div>
+                    </td>
+
+                    {/* Código Interno y Barcode */}
+                    <td>
+                      <div className="prod-code-main">{p.internal_code}</div>
+                      {primaryBarcode && (
+                        <div className="prod-barcode-sub" title={`Código de barras: ${primaryBarcode}`}>
+                          <BarcodeIcon size={12} /> {primaryBarcode}
+                        </div>
+                      )}
+                    </td>
+
+                    {/* Producto */}
+                    <td>
+                      <div className="prod-name-main">{p.name}</div>
+                      {p.tracks_expiration && (
+                        <span className="prod-badge-exp">Controla vencimiento</span>
+                      )}
+                    </td>
+
+                    {/* Categoría y Marca */}
+                    <td>
+                      <div className="prod-cat-text">{p.category?.name || 'Sin Categoría'}</div>
+                      <div className="prod-brand-text">{p.brand?.name || 'Genérico'}</div>
+                    </td>
+
+                    {/* Precio de Venta */}
+                    <td>
+                      <div className="prod-price-text">S/ {p.public_price.toFixed(2)}</div>
+                      <div className="prod-cost-sub">Costo: S/ {p.cost.toFixed(2)}</div>
+                    </td>
+
+                    {/* Stock */}
+                    <td>
+                      <span
+                        className={`stock-pill ${
+                          stockVal > minStock
+                            ? 'stock-pill-ok'
+                            : stockVal > 0
+                            ? 'stock-pill-low'
+                            : 'stock-pill-out'
+                        }`}
+                      >
+                        {stockVal} {p.base_unit}s
+                      </span>
+                    </td>
+
+                    {/* Estado */}
+                    <td>
+                      {p.active ? (
+                        <span className="badge-pill badge-green">Activo</span>
+                      ) : (
+                        <span className="badge-pill badge-red">Inactivo</span>
+                      )}
+                    </td>
+
+                    {/* Acciones con texto claro e iconos */}
+                    <td style={{ textAlign: 'right' }}>
+                      <div className="prod-action-btn-row">
+                        {p.presentations && p.presentations.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setViewingPresentationsProduct(p)}
+                            className="btn-tbl-pres"
+                            title="Ver presentaciones del producto"
+                          >
+                            <Eye size={14} />
+                            <span>Presentaciones</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEdit(p)}
+                          className="btn-tbl-edit"
+                          title="Editar producto"
+                        >
+                          <Edit2 size={14} />
+                          <span>Editar</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleToggleActive(p)}
+                          className={p.active ? 'btn-tbl-deact' : 'btn-tbl-act'}
+                          title={p.active ? 'Desactivar producto' : 'Activar producto'}
+                        >
+                          {p.active ? (
+                            <>
+                              <XCircle size={14} />
+                              <span>Desactivar</span>
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle size={14} />
+                              <span>Activar</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Modal: Ver Presentaciones */}
+      {viewingPresentationsProduct && (
+        <div className="modal-backdrop">
+          <div className="modal-card" style={{ maxWidth: '640px' }}>
+            <div className="modal-header">
+              <div className="modal-title-row">
+                <Layers size={22} className="text-primary" />
+                <div>
+                  <h3 style={{ fontSize: '1.25rem', fontWeight: 700 }}>
+                    Presentaciones de {viewingPresentationsProduct.name}
+                  </h3>
+                  <p style={{ fontSize: '0.85rem', color: '#64748b' }}>
+                    Unidad base: <strong>{viewingPresentationsProduct.base_unit}</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setViewingPresentationsProduct(null)}
+                className="btn-close"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="pres-cards-grid">
+              {viewingPresentationsProduct.presentations.map((pr) => (
+                <div key={pr.id} className="pres-card-item">
+                  <div className="pres-card-title">{pr.name}</div>
+                  <div className="pres-card-equiv">
+                    Contiene: <strong>{pr.quantity_in_base_units} {viewingPresentationsProduct.base_unit}s</strong>
+                  </div>
+                  <div className="pres-card-prices">
+                    <span className="pres-card-price-val">S/ {pr.price.toFixed(2)}</span>
+                    <span className="pres-card-cost-val">Costo: S/ {pr.cost.toFixed(2)}</span>
+                  </div>
+                  {pr.barcode && (
+                    <div className="pres-card-barcode">
+                      🏷️ Código: {pr.barcode}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '1.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setViewingPresentationsProduct(null)}
+                className="btn-lg-secondary"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Formulario Producto (Flujo Intuitivo) */}
+      {isModalOpen && (
+        <div className="modal-backdrop">
+          <div className="modal-card modal-large">
+            <div className="modal-header">
+              <div className="modal-title-row">
+                <Package size={22} className="modal-icon" />
+                <div>
+                  <h3 style={{ fontSize: '1.3rem', fontWeight: 700 }}>
+                    {editingProduct ? `Editar: ${editingProduct.name}` : 'Nuevo Producto'}
+                  </h3>
+                  <span className="modal-sub">
+                    {editingProduct
+                      ? `Código interno: ${editingProduct.internal_code}`
+                      : 'Complete los datos del producto. Los marcados con (*) son obligatorios.'}
+                  </span>
+                </div>
+              </div>
+              <button onClick={() => setIsModalOpen(false)} className="btn-close">×</button>
+            </div>
+
+            {formError && (
+              <div className="alert-error" style={{ marginBottom: '1rem' }}>
+                <AlertCircle size={18} />
+                <span>{formError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit}>
+              {/* PASO 1: ESCANEAR CÓDIGO DE BARRAS */}
+              {!editingProduct && (
+                <div className="form-scanner-card">
+                  <div className="form-scanner-header">
+                    <div className="form-scanner-title">
+                      <ScanLine size={20} />
+                      <span>Escanear código de barras</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSetNoCommercialBarcode}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#0284c7',
+                        textDecoration: 'underline',
+                        fontSize: '0.85rem',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Producto sin código comercial
+                    </button>
+                  </div>
+
+                  <div className="form-scanner-input-row">
+                    <input
+                      ref={scanInputRef}
+                      type="text"
+                      className="form-scanner-input"
+                      placeholder="Escanee con el lector o escriba el código y presione Enter..."
+                      value={formScanInput}
+                      onChange={(e) => {
+                        setFormScanInput(e.target.value);
+                        setFormScanStatus('idle');
+                      }}
+                      onKeyDown={handleFormScanKeyDown}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleCheckFormBarcode()}
+                      className="btn-scanner-verify"
+                      disabled={isFormScanning || !formScanInput.trim()}
+                    >
+                      {isFormScanning ? 'Verificando...' : 'Verificar'}
+                    </button>
+                  </div>
+
+                  {/* Estado: Código disponible */}
+                  {formScanStatus === 'available' && (
+                    <div className="scanner-status-ok">
+                      <CheckCircle size={18} />
+                      <span>
+                        ✓ Código disponible: <strong className="font-mono">{barcodes[0]?.barcode || formScanInput}</strong>.
+                        Se asignará como código principal del producto.
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Estado: Código ya registrado */}
+                  {formScanStatus === 'duplicate' && duplicateProduct && (
+                    <div className="scanner-status-dup">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, marginBottom: '0.5rem' }}>
+                        <AlertTriangle size={18} />
+                        <span>⚠ Este código de barras ya está registrado en el catálogo</span>
+                      </div>
+
+                      <div style={{ background: '#ffffff', padding: '0.75rem', borderRadius: '8px', border: '1px solid #fde68a', color: '#0f172a' }}>
+                        <div><strong>Producto:</strong> {duplicateProduct.name}</div>
+                        <div style={{ display: 'flex', gap: '1rem', color: '#64748b', fontSize: '0.88rem', marginTop: '0.25rem' }}>
+                          <span>Código interno: <strong>{duplicateProduct.internal_code}</strong></span>
+                          <span>Código barras: <strong>{duplicateMatchedBarcode}</strong></span>
+                          <span>Precio: <strong>S/ {duplicateProduct.public_price.toFixed(2)}</strong></span>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '0.75rem' }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormScanInput('');
+                            setFormScanStatus('idle');
+                            setDuplicateProduct(null);
+                          }}
+                          className="btn-lg-secondary"
+                          style={{ padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}
+                        >
+                          Cancelar / Escanear otro
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsModalOpen(false);
+                            handleOpenEdit(duplicateProduct);
+                          }}
+                          className="btn-lg-primary"
+                          style={{ padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}
+                        >
+                          <Edit2 size={13} />
+                          <span>Ver producto</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PASO 2: IMAGEN DEL PRODUCTO */}
+              <div className="form-image-row">
+                <div className="form-image-preview">
+                  {imagePreview ? (
+                    <img src={imagePreview} alt="Foto del producto" />
+                  ) : (
+                    <span>📦</span>
+                  )}
+                </div>
+
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 600, fontSize: '0.95rem', color: '#0f172a', marginBottom: '0.25rem' }}>
+                    Imagen del producto
+                  </div>
+                  <p style={{ fontSize: '0.82rem', color: '#64748b', marginBottom: '0.6rem' }}>
+                    Seleccione una foto clara del producto (JPG, PNG o WEBP, hasta 5 MB).
+                  </p>
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    id="product-image-input"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleImageChange}
+                    style={{ display: 'none' }}
+                  />
+
+                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="btn-lg-secondary"
+                      style={{ padding: '0.5rem 1rem', fontSize: '0.88rem' }}
+                      id="btn-select-product-image"
+                    >
+                      <ImageIcon size={16} />
+                      <span>{imagePreview ? 'Cambiar imagen' : 'Seleccionar imagen'}</span>
+                    </button>
+
+                    {imagePreview && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveImage}
+                        className="btn-tbl-deact"
+                        style={{ padding: '0.5rem 1rem', fontSize: '0.88rem' }}
+                        id="btn-remove-product-image"
+                      >
+                        <Trash2 size={14} />
+                        <span>Quitar imagen</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {imageError && (
+                    <div style={{ color: '#dc2626', fontSize: '0.82rem', marginTop: '0.4rem' }}>
+                      {imageError}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* PASO 3: DATOS DEL PRODUCTO */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <div className="form-group">
+                  <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
+                    Nombre del producto *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    className="inv-form-input"
+                    placeholder="Ej: Hierro Gomitas, Spirulina, Moringa..."
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+                  <div className="form-group">
+                    <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
+                      Categoría *
+                    </label>
+                    <select
+                      required
+                      className="inv-form-select"
+                      value={categoryId}
+                      onChange={(e) => setCategoryId(e.target.value)}
+                    >
+                      <option value="">Selecciona Categoría</option>
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="form-group">
+                    <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
+                      Marca
+                    </label>
+                    <select
+                      className="inv-form-select"
+                      value={brandId}
+                      onChange={(e) => setBrandId(e.target.value)}
+                    >
+                      <option value="">Sin Marca (Genérico)</option>
+                      {brands.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="form-group">
+                    <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
+                      Unidad de venta *
+                    </label>
+                    <input
+                      list="units-list"
+                      type="text"
+                      required
+                      className="inv-form-input"
+                      placeholder="Ej: unidad, frasco, sobre..."
+                      value={baseUnit}
+                      onChange={(e) => setBaseUnit(e.target.value)}
+                    />
+                    <datalist id="units-list">
+                      {COMMON_BASE_UNITS.map((u) => (
+                        <option key={u} value={u} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                  <div className="form-group">
+                    <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
+                      Precio de venta (S/) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      required
+                      className="inv-form-input"
+                      placeholder="0.00"
+                      value={publicPrice}
+                      onChange={(e) => setPublicPrice(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
+                      Costo (S/) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      required
+                      className="inv-form-input"
+                      placeholder="0.00"
+                      value={cost}
+                      onChange={(e) => setCost(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* OPCIONES AVANZADAS (Colapsables para no abrumar al usuario) */}
+              <button
+                type="button"
+                className="adv-accordion-toggle"
+                onClick={() => setShowAdvancedOptions(!showAdvancedOptions)}
+              >
+                <span>⚙️ Opciones avanzadas (código interno, stock mínimo, presentaciones...)</span>
+                {showAdvancedOptions ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+              </button>
+
+              {showAdvancedOptions && (
+                <div className="adv-accordion-content">
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+                    <div className="form-group">
+                      <label style={{ fontSize: '0.9rem', fontWeight: 600, color: '#334155' }}>
+                        Código Interno (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        className="inv-form-input"
+                        placeholder="Auto: PRD-XXXXXX"
+                        value={internalCode}
+                        onChange={(e) => setInternalCode(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="form-group">
+                      <label style={{ fontSize: '0.9rem', fontWeight: 600, color: '#334155' }}>
+                        Stock Mínimo (Alerta)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        className="inv-form-input"
+                        value={minimumStock}
+                        onChange={(e) => setMinimumStock(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="form-group">
+                    <label style={{ fontSize: '0.9rem', fontWeight: 600, color: '#334155' }}>
+                      Descripción / Indicaciones
+                    </label>
+                    <textarea
+                      rows={2}
+                      className="inv-form-textarea"
+                      placeholder="Propiedades, indicaciones de uso o precauciones..."
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                    />
+                  </div>
+
+                  {/* Toggles */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.92rem', color: '#1e293b', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={tracksExpiration}
+                        onChange={(e) => setTracksExpiration(e.target.checked)}
+                      />
+                      <span>Controla lotes y fecha de vencimiento</span>
+                    </label>
+
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.92rem', color: '#1e293b', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={allowsFractionalSale}
+                        onChange={(e) => setAllowsFractionalSale(e.target.checked)}
+                      />
+                      <span>Permite venta fraccionada (ej: unidades sueltas)</span>
+                    </label>
+
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.92rem', color: '#1e293b', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={active}
+                        onChange={(e) => setActive(e.target.checked)}
+                      />
+                      <span>Producto activo para la venta</span>
+                    </label>
+                  </div>
+
+                  {/* Códigos de barras técnicos */}
+                  <div style={{ paddingTop: '0.75rem', borderTop: '1px solid #e2e8f0' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                      <h5 style={{ fontSize: '0.92rem', fontWeight: 700, color: '#0f172a' }}>
+                        Códigos de barras del producto
+                      </h5>
+                      <button
+                        type="button"
+                        onClick={handleAddBarcode}
+                        className="btn-tbl-pres"
+                        style={{ fontSize: '0.8rem' }}
+                      >
+                        <Plus size={13} /> Agregar código
+                      </button>
+                    </div>
+
+                    {barcodes.filter((b) => !b._destroy).length === 0 ? (
+                      <p style={{ fontSize: '0.82rem', color: '#64748b' }}>
+                        Sin código registrado. Se generará automáticamente el código interno PRD.
+                      </p>
+                    ) : (
+                      barcodes.map((b, idx) => {
+                        if (b._destroy) return null;
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.75rem',
+                              padding: '0.5rem',
+                              background: '#f8fafc',
+                              border: '1px solid #e2e8f0',
+                              borderRadius: '8px',
+                              marginBottom: '0.5rem',
+                            }}
+                          >
+                            <input
+                              type="text"
+                              className="inv-form-input font-mono"
+                              style={{ flex: 2, height: '38px', fontSize: '0.9rem' }}
+                              placeholder="Ej: 7751234567890"
+                              value={b.barcode}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                const updated = [...barcodes];
+                                updated[idx].barcode = val;
+                                updated[idx].barcode_type = detectBarcodeType(val);
+                                setBarcodes(updated);
+                              }}
+                            />
+                            <select
+                              className="inv-form-select"
+                              style={{ flex: 1, height: '38px', fontSize: '0.85rem' }}
+                              value={b.barcode_type}
+                              onChange={(e) => {
+                                const updated = [...barcodes];
+                                updated[idx].barcode_type = e.target.value;
+                                setBarcodes(updated);
+                              }}
+                            >
+                              {BARCODE_TYPES.map((t) => (
+                                <option key={t} value={t}>{t}</option>
+                              ))}
+                            </select>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.85rem', cursor: 'pointer' }}>
+                              <input
+                                type="radio"
+                                name="primary_barcode"
+                                checked={b.is_primary}
+                                onChange={() => handleSetPrimaryBarcode(idx)}
+                              />
+                              <span>Principal</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveBarcode(idx)}
+                              className="btn-tbl-deact"
+                              style={{ padding: '0.35rem' }}
+                              title="Eliminar código"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Presentaciones adicionales */}
+                  <div style={{ paddingTop: '0.75rem', borderTop: '1px solid #e2e8f0' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                      <h5 style={{ fontSize: '0.92rem', fontWeight: 700, color: '#0f172a' }}>
+                        Presentaciones adicionales (ej: Caja x 30)
+                      </h5>
+                      <button
+                        type="button"
+                        onClick={handleAddPresentation}
+                        className="btn-tbl-pres"
+                        style={{ fontSize: '0.8rem' }}
+                      >
+                        <Plus size={13} /> Nueva presentación
+                      </button>
+                    </div>
+
+                    {presentations.filter((pr) => !pr._destroy).length === 0 ? (
+                      <p style={{ fontSize: '0.82rem', color: '#64748b' }}>
+                        Solo se venderá en la unidad base ({baseUnit}).
+                      </p>
+                    ) : (
+                      presentations.map((pr, idx) => {
+                        if (pr._destroy) return null;
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '2fr 1fr 1fr 1fr auto',
+                              gap: '0.5rem',
+                              alignItems: 'center',
+                              padding: '0.5rem',
+                              background: '#f8fafc',
+                              border: '1px solid #e2e8f0',
+                              borderRadius: '8px',
+                              marginBottom: '0.5rem',
+                            }}
+                          >
+                            <input
+                              type="text"
+                              required
+                              className="inv-form-input"
+                              style={{ height: '38px', fontSize: '0.85rem' }}
+                              placeholder="Nombre (ej: Caja x 30)"
+                              value={pr.name}
+                              onChange={(e) => {
+                                const updated = [...presentations];
+                                updated[idx].name = e.target.value;
+                                setPresentations(updated);
+                              }}
+                            />
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="any"
+                              required
+                              className="inv-form-input"
+                              style={{ height: '38px', fontSize: '0.85rem' }}
+                              title={`Contenido en ${baseUnit}s`}
+                              placeholder={`Cant (${baseUnit}s)`}
+                              value={pr.quantity_in_base_units}
+                              onChange={(e) => {
+                                const updated = [...presentations];
+                                updated[idx].quantity_in_base_units = Number(e.target.value) || 1;
+                                setPresentations(updated);
+                              }}
+                            />
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              required
+                              className="inv-form-input"
+                              style={{ height: '38px', fontSize: '0.85rem' }}
+                              placeholder="Precio S/"
+                              value={pr.price}
+                              onChange={(e) => {
+                                const updated = [...presentations];
+                                updated[idx].price = Number(e.target.value) || 0;
+                                setPresentations(updated);
+                              }}
+                            />
+                            <input
+                              type="text"
+                              className="inv-form-input font-mono"
+                              style={{ height: '38px', fontSize: '0.85rem' }}
+                              placeholder="Barcode pres."
+                              value={pr.barcode || ''}
+                              onChange={(e) => {
+                                const updated = [...presentations];
+                                updated[idx].barcode = e.target.value;
+                                setPresentations(updated);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePresentation(idx)}
+                              className="btn-tbl-deact"
+                              style={{ padding: '0.35rem' }}
+                              title="Eliminar presentación"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* BOTONES PRINCIPALES GRANDES */}
+              <div className="form-actions-clean">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="btn-lg-secondary"
+                  disabled={isSaving}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="btn-lg-primary"
+                  disabled={isSaving}
+                  id="btn-save-product"
+                >
+                  {isSaving ? 'Guardando...' : editingProduct ? 'Actualizar Producto' : 'Guardar Producto'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Consulta Rápida por Código de Barras */}
+      {isScannerOpen && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <div className="modal-header">
+              <div className="modal-title-row">
+                <ScanLine size={20} className="modal-icon" />
+                <h3>Consulta Rápida por Código de Barras</h3>
+              </div>
+              <button onClick={() => setIsScannerOpen(false)} className="btn-close">×</button>
+            </div>
+
+            <form onSubmit={handleSearchBarcode} className="barcode-lookup-form">
+              <div className="form-group">
+                <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
+                  Escanee el código o escríbalo manualmente:
+                </label>
+                <div style={{ display: 'flex', gap: '0.6rem', marginTop: '0.4rem' }}>
+                  <input
+                    type="text"
+                    autoFocus
+                    className="inv-form-input font-mono"
+                    placeholder="Ej: 7751234567890 o PRD-000001..."
+                    value={barcodeInput}
+                    onChange={(e) => setBarcodeInput(e.target.value)}
+                  />
+                  <button type="submit" className="btn-lg-primary" disabled={isScanning}>
+                    {isScanning ? 'Buscando...' : 'Buscar'}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {scanError && (
+              <div className="alert-error" style={{ marginTop: '1rem' }}>
+                <AlertCircle size={16} />
+                <span>{scanError}</span>
+              </div>
+            )}
+
+            {scanResult && (
+              <div style={{ marginTop: '1rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                  <span className="badge-pill badge-green">
+                    {scanResult.barcode_source === 'product' ? 'Código de Producto' : 'Código de Presentación'}
+                  </span>
+                  <span className="font-mono" style={{ fontSize: '0.85rem', color: '#64748b' }}>
+                    {scanResult.matched_barcode}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+                  <div className="prod-thumb-box" style={{ width: '60px', height: '60px' }}>
+                    {scanResult.product.image_url ? (
+                      <img src={scanResult.product.image_url} alt="" className="prod-thumb-img" />
+                    ) : (
+                      <span className="prod-thumb-placeholder">📦</span>
+                    )}
+                  </div>
+                  <div>
+                    <h4 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#0f172a' }}>{scanResult.product.name}</h4>
+                    <div style={{ fontSize: '0.85rem', color: '#64748b' }}>
+                      Código: <strong>{scanResult.product.internal_code}</strong> &bull; Categoría: {scanResult.product.category?.name || 'Genérico'}
+                    </div>
+                    <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#16a34a', marginTop: '0.25rem' }}>
+                      S/ {scanResult.product.public_price.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                {scanResult.matched_presentation && (
+                  <div style={{ marginTop: '0.75rem', padding: '0.6rem', background: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '0.88rem' }}>
+                    <strong>Presentación:</strong> {scanResult.matched_presentation.name} (S/ {scanResult.matched_presentation.price.toFixed(2)})
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '1rem' }}>
+                  <button
+                    onClick={() => {
+                      setIsScannerOpen(false);
+                      handleOpenEdit(scanResult.product);
+                    }}
+                    className="btn-tbl-edit"
+                  >
+                    <Edit2 size={14} />
+                    <span>Editar Producto</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
