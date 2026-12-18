@@ -71,6 +71,7 @@ export const PosView: React.FC = () => {
   // History Modal State
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [salesHistory, setSalesHistory] = useState<Sale[]>([]);
+  const [historyDateFilter, setHistoryDateFilter] = useState('');
   const [selectedHistorySale, setSelectedHistorySale] = useState<Sale | null>(null);
 
   // Alerts
@@ -110,9 +111,14 @@ export const PosView: React.FC = () => {
     }
   };
 
-  const loadSalesHistory = async () => {
+  const loadSalesHistory = async (dayFilter?: string) => {
+    const activeDay = dayFilter !== undefined ? dayFilter : historyDateFilter;
     try {
-      const res = await api.getSales({ per_page: 30 });
+      const res = await api.getSales({
+        per_page: 50,
+        from: activeDay || undefined,
+        to: activeDay || undefined,
+      });
       setSalesHistory(res.sales);
     } catch (err: any) {
       console.error('Error cargando historial de ventas:', err);
@@ -1632,11 +1638,59 @@ export const PosView: React.FC = () => {
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <Receipt size={20} color="#2563eb" />
-                <h2 className="modal-title">Historial de Ventas Recientes</h2>
+                <h2 className="modal-title">Historial de Ventas</h2>
               </div>
               <button onClick={() => setShowHistoryModal(false)} className="modal-close-btn">
                 <X size={20} />
               </button>
+            </div>
+
+            <div style={{ padding: '0.85rem 1.25rem', background: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.65rem' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date();
+                    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                    setHistoryDateFilter(today);
+                    loadSalesHistory(today);
+                  }}
+                  className={historyDateFilter ? 'btn-primary' : 'btn-secondary'}
+                  style={{ padding: '0.35rem 0.85rem', fontSize: '0.84rem', height: 'auto' }}
+                >
+                  Hoy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryDateFilter('');
+                    loadSalesHistory('');
+                  }}
+                  className={!historyDateFilter ? 'btn-primary' : 'btn-secondary'}
+                  style={{ padding: '0.35rem 0.85rem', fontSize: '0.84rem', height: 'auto' }}
+                >
+                  Todas
+                </button>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <span style={{ fontSize: '0.84rem', fontWeight: 600, color: '#334155' }}>Por día:</span>
+                  <input
+                    type="date"
+                    className="form-input"
+                    style={{ width: 'auto', height: '34px', padding: '0.2rem 0.6rem', fontSize: '0.84rem' }}
+                    value={historyDateFilter}
+                    onChange={(e) => {
+                      setHistoryDateFilter(e.target.value);
+                      loadSalesHistory(e.target.value);
+                    }}
+                  />
+                </div>
+              </div>
+              <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#0f172a' }}>
+                Total cobrado:{' '}
+                <span style={{ color: '#16a34a' }}>
+                  S/ {salesHistory.filter((s) => s.status === 'completed').reduce((sum, s) => sum + s.total, 0).toFixed(2)}
+                </span>
+              </div>
             </div>
 
             <div style={{ padding: '1.25rem', overflowY: 'auto', flex: 1 }}>

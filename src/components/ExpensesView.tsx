@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../api/client';
+import { downloadExpensesPdf } from '../utils/pdfReport';
 import type { Expense, PurchaseExpense, ExpenseSummary } from '../types';
 import {
   Wallet,
@@ -12,6 +13,7 @@ import {
   AlertCircle,
   CheckCircle,
   RefreshCw,
+  FileDown,
 } from 'lucide-react';
 
 const EXPENSE_CATEGORIES = [
@@ -41,19 +43,37 @@ const PAYMENT_LABELS: Record<string, string> = {
   transfer: 'Transferencia',
 };
 
-function getTodayIso(): string {
-  const d = new Date();
+function toLocalIso(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
 
-function getMonthStartIso(): string {
+function getTodayIso(): string {
+  return toLocalIso(new Date());
+}
+
+function getYesterdayIso(): string {
   const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  return `${y}-${m}-01`;
+  d.setDate(d.getDate() - 1);
+  return toLocalIso(d);
+}
+
+function getCurrentMonthValue(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getMonthBounds(ym: string): { from: string; to: string } {
+  const [yStr, mStr] = ym.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    from: `${yStr}-${mStr}-01`,
+    to: `${yStr}-${mStr}-${String(lastDay).padStart(2, '0')}`,
+  };
 }
 
 function formatDateFriendly(dateStr?: string | null): string {
@@ -79,9 +99,12 @@ export const ExpensesView: React.FC = () => {
   });
 
   // Filtros
-  const [periodPreset, setPeriodPreset] = useState<'today' | 'month' | 'all'>('month');
-  const [dateFrom, setDateFrom] = useState(getMonthStartIso());
-  const [dateTo, setDateTo] = useState(getTodayIso());
+  const [periodPreset, setPeriodPreset] = useState<'today' | 'yesterday' | 'day' | 'month' | 'all'>('month');
+  const [selectedDay, setSelectedDay] = useState(getTodayIso());
+  const [selectedMonth, setSelectedMonth] = useState(getCurrentMonthValue());
+  const initialBounds = getMonthBounds(getCurrentMonthValue());
+  const [dateFrom, setDateFrom] = useState(initialBounds.from);
+  const [dateTo, setDateTo] = useState(initialBounds.to);
   const [typeFilter, setTypeFilter] = useState<'all' | 'operational' | 'purchases'>('all');
   const [search, setSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -122,18 +145,44 @@ export const ExpensesView: React.FC = () => {
     fetchExpenses();
   }, [dateFrom, dateTo, search]);
 
-  const applyPreset = (preset: 'today' | 'month' | 'all') => {
+  const applyPreset = (preset: 'today' | 'yesterday' | 'month' | 'all') => {
     setPeriodPreset(preset);
-    const today = getTodayIso();
     if (preset === 'today') {
-      setDateFrom(today);
-      setDateTo(today);
+      const t = getTodayIso();
+      setSelectedDay(t);
+      setDateFrom(t);
+      setDateTo(t);
+    } else if (preset === 'yesterday') {
+      const y = getYesterdayIso();
+      setSelectedDay(y);
+      setDateFrom(y);
+      setDateTo(y);
     } else if (preset === 'month') {
-      setDateFrom(getMonthStartIso());
-      setDateTo(today);
+      const bounds = getMonthBounds(selectedMonth || getCurrentMonthValue());
+      setDateFrom(bounds.from);
+      setDateTo(bounds.to);
     } else {
       setDateFrom('');
       setDateTo('');
+    }
+  };
+
+  const handleSelectSpecificDay = (day: string) => {
+    setSelectedDay(day);
+    if (day) {
+      setPeriodPreset('day');
+      setDateFrom(day);
+      setDateTo(day);
+    }
+  };
+
+  const handleSelectMonth = (ym: string) => {
+    setSelectedMonth(ym);
+    if (ym) {
+      setPeriodPreset('month');
+      const bounds = getMonthBounds(ym);
+      setDateFrom(bounds.from);
+      setDateTo(bounds.to);
     }
   };
 
@@ -179,15 +228,78 @@ export const ExpensesView: React.FC = () => {
     });
   }, [expenses, purchases, typeFilter]);
 
-  const filteredTotal = useMemo(() => {
-    return combinedRows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+  const filteredOperationalTotal = useMemo(
+    () => combinedRows.filter((r) => r.kind === 'operational').reduce((s, r) => s + (Number(r.amount) || 0), 0),
+    [combinedRows]
+  );
+
+  const filteredPurchasesTotal = useMemo(
+    () => combinedRows.filter((r) => r.kind === 'purchase').reduce((s, r) => s + (Number(r.amount) || 0), 0),
+    [combinedRows]
+  );
+
+  const filteredTotal = filteredOperationalTotal + filteredPurchasesTotal;
+
+  // Resumen agrupado por categoría y por día para el periodo filtrado
+  const categoryBreakdown = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of combinedRows) {
+      map.set(r.category, (map.get(r.category) || 0) + (Number(r.amount) || 0));
+    }
+    return Array.from(map.entries())
+      .map(([cat, total]) => ({ category: cat, total }))
+      .sort((a, b) => b.total - a.total);
   }, [combinedRows]);
+
+  const dailyBreakdown = useMemo(() => {
+    const map = new Map<string, { date: string; operational: number; purchases: number; total: number }>();
+    for (const r of combinedRows) {
+      const cur = map.get(r.date) || { date: r.date, operational: 0, purchases: 0, total: 0 };
+      const amt = Number(r.amount) || 0;
+      if (r.kind === 'operational') cur.operational += amt;
+      else cur.purchases += amt;
+      cur.total += amt;
+      map.set(r.date, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => b.date.localeCompare(a.date));
+  }, [combinedRows]);
+
+  const handleDownloadPdf = () => {
+    let periodLabel = 'Todos los registros';
+    let fileSuffix = 'todos';
+    if (dateFrom && dateTo && dateFrom === dateTo) {
+      periodLabel = `Dia ${formatDateFriendly(dateFrom)}`;
+      fileSuffix = dateFrom;
+    } else if (periodPreset === 'month' && selectedMonth) {
+      periodLabel = `Mes ${selectedMonth}`;
+      fileSuffix = `mes-${selectedMonth}`;
+    } else if (dateFrom || dateTo) {
+      periodLabel = `Del ${formatDateFriendly(dateFrom)} al ${formatDateFriendly(dateTo)}`;
+      fileSuffix = `${dateFrom || 'inicio'}_${dateTo || 'hoy'}`;
+    }
+
+    downloadExpensesPdf({
+      periodLabel,
+      fileName: `gastos-dayan-${fileSuffix}.pdf`,
+      operationalTotal: filteredOperationalTotal,
+      purchasesTotal: filteredPurchasesTotal,
+      grandTotal: filteredTotal,
+      categoryTotals: categoryBreakdown,
+      rows: combinedRows.map((r) => ({
+        dateLabel: formatDateFriendly(r.date),
+        description: r.description,
+        category: r.category,
+        paymentOrDoc: r.paymentOrDoc,
+        amount: Number(r.amount) || 0,
+      })),
+    });
+  };
 
   const handleOpenModal = () => {
     setDescription('');
     setCategory(EXPENSE_CATEGORIES[0]);
     setAmount('');
-    setExpenseDate(getTodayIso());
+    setExpenseDate(periodPreset === 'day' || periodPreset === 'today' || periodPreset === 'yesterday' ? dateFrom || getTodayIso() : getTodayIso());
     setPaymentMethod('cash');
     setNotes('');
     setFormError(null);
@@ -245,13 +357,22 @@ export const ExpensesView: React.FC = () => {
       {/* Encabezado */}
       <div className="catalog-header-clean">
         <div>
-          <h2 className="catalog-header-title">Gastos Diarios y Operativos</h2>
+          <h2 className="catalog-header-title">Gastos Diarios y Mensuales</h2>
           <p className="catalog-header-desc">
-            Controla todos tus egresos de dinero en un solo lugar: gastos del local (luz, bolsas, alquiler, pasajes) y compras a proveedores.
+            Controla todos tus egresos en un solo lugar: gastos operativos (luz, bolsas, alquiler, pasajes) y compras a proveedores.
           </p>
         </div>
 
         <div className="catalog-header-actions">
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            className="btn-lg-secondary"
+            title="Descargar reporte en PDF del periodo seleccionado"
+          >
+            <FileDown size={18} />
+            <span>Descargar PDF</span>
+          </button>
           <button type="button" onClick={fetchExpenses} className="btn-lg-secondary" title="Actualizar">
             <RefreshCw size={18} className={isLoading ? 'animate-spin' : ''} />
             <span>Actualizar</span>
@@ -301,7 +422,7 @@ export const ExpensesView: React.FC = () => {
             S/ {summary.today_operational.toFixed(2)}
           </div>
           <div style={{ fontSize: '0.84rem', color: '#64748b', marginTop: '0.2rem' }}>
-            En el mes: <strong>S/ {summary.month_operational.toFixed(2)}</strong>
+            Este mes: <strong>S/ {summary.month_operational.toFixed(2)}</strong>
           </div>
         </div>
 
@@ -314,7 +435,7 @@ export const ExpensesView: React.FC = () => {
             S/ {summary.today_purchases.toFixed(2)}
           </div>
           <div style={{ fontSize: '0.84rem', color: '#64748b', marginTop: '0.2rem' }}>
-            En el mes: <strong>S/ {summary.month_purchases.toFixed(2)}</strong>
+            Este mes: <strong>S/ {summary.month_purchases.toFixed(2)}</strong>
           </div>
         </div>
 
@@ -332,38 +453,61 @@ export const ExpensesView: React.FC = () => {
         </div>
       </div>
 
-      {/* Barra de filtros */}
-      <div className="filter-bar-clean" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '0.9rem' }}>
+      {/* Barra de filtros por día específico, mes y rango */}
+      <div className="filter-bar-clean" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '0.95rem' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem' }}>
             <button
               type="button"
               onClick={() => applyPreset('today')}
               className={periodPreset === 'today' ? 'btn-primary' : 'btn-secondary'}
-              style={{ padding: '0.5rem 1rem', fontSize: '0.9rem' }}
+              style={{ padding: '0.5rem 0.95rem', fontSize: '0.9rem' }}
             >
-              Solo hoy
+              Hoy
             </button>
             <button
               type="button"
-              onClick={() => applyPreset('month')}
-              className={periodPreset === 'month' ? 'btn-primary' : 'btn-secondary'}
-              style={{ padding: '0.5rem 1rem', fontSize: '0.9rem' }}
+              onClick={() => applyPreset('yesterday')}
+              className={periodPreset === 'yesterday' ? 'btn-primary' : 'btn-secondary'}
+              style={{ padding: '0.5rem 0.95rem', fontSize: '0.9rem' }}
             >
-              Este mes
+              Ayer
             </button>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', background: '#f8fafc', border: '1px solid #cbd5e1', padding: '0.25rem 0.65rem', borderRadius: '10px' }}>
+              <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#334155' }}>Ver día:</span>
+              <input
+                type="date"
+                className="inv-input"
+                style={{ width: 'auto', minHeight: '36px', padding: '0.3rem 0.6rem', fontSize: '0.88rem' }}
+                value={selectedDay}
+                onChange={(e) => handleSelectSpecificDay(e.target.value)}
+              />
+            </div>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', background: periodPreset === 'month' ? '#eff6ff' : '#f8fafc', border: periodPreset === 'month' ? '1.5px solid #2563eb' : '1px solid #cbd5e1', padding: '0.25rem 0.65rem', borderRadius: '10px' }}>
+              <span style={{ fontSize: '0.86rem', fontWeight: 700, color: '#1e3a8a' }}>Resumen por mes:</span>
+              <input
+                type="month"
+                className="inv-input"
+                style={{ width: 'auto', minHeight: '36px', padding: '0.3rem 0.6rem', fontSize: '0.88rem' }}
+                value={selectedMonth}
+                onChange={(e) => handleSelectMonth(e.target.value)}
+              />
+            </div>
+
             <button
               type="button"
               onClick={() => applyPreset('all')}
-              className={periodPreset === 'all' ? 'btn-primary' : 'btn-secondary'}
-              style={{ padding: '0.5rem 1rem', fontSize: '0.9rem' }}
+              className={periodPreset === 'all' && !dateFrom && !dateTo ? 'btn-primary' : 'btn-secondary'}
+              style={{ padding: '0.5rem 0.95rem', fontSize: '0.9rem' }}
             >
-              Todos los registros
+              Todos
             </button>
           </div>
 
-          <div style={{ fontSize: '1rem', fontWeight: 800, color: '#0f172a', background: '#f8fafc', border: '1px solid #cbd5e1', padding: '0.5rem 1rem', borderRadius: '10px' }}>
-            Total del periodo mostrado: <span style={{ color: '#b91c1c' }}>S/ {filteredTotal.toFixed(2)}</span>
+          <div style={{ fontSize: '1rem', fontWeight: 800, color: '#0f172a', background: '#fef2f2', border: '1px solid #fecaca', padding: '0.5rem 1rem', borderRadius: '10px' }}>
+            Total mostrado: <span style={{ color: '#b91c1c' }}>S/ {filteredTotal.toFixed(2)}</span>
           </div>
         </div>
 
@@ -418,6 +562,47 @@ export const ExpensesView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Resumen por categoría y resumen diario del periodo */}
+      {combinedRows.length > 0 && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem', marginBottom: '1.25rem' }}>
+          <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '14px', padding: '1rem 1.25rem' }}>
+            <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0f172a', marginBottom: '0.65rem' }}>
+              Resumen por categoría (periodo mostrado)
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+              {categoryBreakdown.map((c) => (
+                <div key={c.category} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.9rem', borderBottom: '1px dashed #e2e8f0', paddingBottom: '0.3rem' }}>
+                  <span style={{ color: '#334155', fontWeight: 600 }}>{c.category}</span>
+                  <span style={{ color: '#b91c1c', fontWeight: 800 }}>S/ {c.total.toFixed(2)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '14px', padding: '1rem 1.25rem' }}>
+            <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0f172a', marginBottom: '0.65rem' }}>
+              Resumen por día ({dailyBreakdown.length} {dailyBreakdown.length === 1 ? 'día' : 'días'})
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', maxHeight: '170px', overflowY: 'auto' }}>
+              {dailyBreakdown.map((d) => (
+                <div
+                  key={d.date}
+                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.9rem', borderBottom: '1px dashed #e2e8f0', paddingBottom: '0.3rem', cursor: 'pointer' }}
+                  onClick={() => handleSelectSpecificDay(d.date)}
+                  title="Haz clic para filtrar solo este día"
+                >
+                  <span style={{ color: '#1d4ed8', fontWeight: 700, textDecoration: 'underline' }}>{formatDateFriendly(d.date)}</span>
+                  <span style={{ color: '#64748b', fontSize: '0.82rem' }}>
+                    Op: S/ {d.operational.toFixed(2)} • Comp: S/ {d.purchases.toFixed(2)}
+                  </span>
+                  <span style={{ color: '#b91c1c', fontWeight: 800 }}>S/ {d.total.toFixed(2)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Tabla historial */}
       <div className="inv-table-wrap" style={{ background: '#ffffff' }}>
