@@ -292,6 +292,7 @@ export const ProductsView: React.FC = () => {
         ) || 'Frasco';
       const qty = Number(existingPack.quantity_in_base_units) || 1;
       const cur = Number(p.current_stock ?? 0);
+      const wholePacks = Math.floor(cur / qty);
       setSaleMode('pack_and_loose');
       setPackType(guessedType);
       setPackQty(String(qty));
@@ -305,11 +306,11 @@ export const ProductsView: React.FC = () => {
       setLoosePrice(String(p.public_price));
       setPackBarcode(existingPack.barcode || '');
       setConvertExistingStock(false);
-      setInitialStock(String(Math.round((cur / qty) * 100) / 100));
+      setInitialStock(String(wholePacks));
       setMinimumStock(
         p.minimum_stock >= qty
-          ? String(Math.round((p.minimum_stock / qty) * 100) / 100)
-          : String(p.minimum_stock)
+          ? String(Math.floor(p.minimum_stock / qty))
+          : String(Math.floor(p.minimum_stock))
       );
     } else {
       const guessedFromBase =
@@ -1589,6 +1590,53 @@ export const ProductsView: React.FC = () => {
                     saleMode === 'pack_and_loose' &&
                     (editingProduct.current_stock ?? 0) > 0 &&
                     Number(packQty) > 1 &&
+                    (editingProduct.current_stock ?? 0) >= Number(packQty) &&
+                    (editingProduct.current_stock ?? 0) % Number(packQty) !== 0 && (() => {
+                      const cur = editingProduct.current_stock ?? 0;
+                      const qty = Number(packQty);
+                      const whole = Math.floor(cur / qty);
+                      const rem = Math.round((cur - whole * qty) * 100) / 100;
+                      return (
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            flexWrap: 'wrap',
+                            gap: '0.6rem',
+                            fontWeight: 600,
+                            fontSize: '0.88rem',
+                            color: '#92400e',
+                            background: '#fffbeb',
+                            border: '1px solid #fcd34d',
+                            borderRadius: '8px',
+                            padding: '0.6rem 0.85rem',
+                            marginBottom: '0.75rem',
+                          }}
+                        >
+                          <span>
+                            Tienes <strong>{whole} {packType}s + {rem} {looseUnit}s</strong> sueltas ({cur} en total).
+                            ¿Quieres dejarlo en <strong>{whole} {packType}s exactos</strong>?
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInitialStock(String(whole));
+                              setStockWasEdited(true);
+                            }}
+                            className="btn-primary"
+                            style={{ padding: '0.4rem 0.85rem', fontSize: '0.84rem' }}
+                          >
+                            Dejar en {whole} {packType}s exactos ({whole * qty} {looseUnit}s)
+                          </button>
+                        </div>
+                      );
+                    })()}
+
+                  {editingProduct &&
+                    saleMode === 'pack_and_loose' &&
+                    (editingProduct.current_stock ?? 0) > 0 &&
+                    Number(packQty) > 1 &&
                     (editingProduct.current_stock ?? 0) < Number(packQty) && (
                       <div
                         style={{
@@ -1666,7 +1714,7 @@ export const ProductsView: React.FC = () => {
                       </label>
                       <input
                         type="number"
-                        step="any"
+                        step={saleMode === 'pack_and_loose' ? '1' : 'any'}
                         min="0"
                         className="inv-form-input"
                         placeholder="0"
@@ -1678,7 +1726,7 @@ export const ProductsView: React.FC = () => {
                       />
                       {saleMode === 'pack_and_loose' && Number(initialStock) > 0 && Number(packQty) > 0 && (
                         <div style={{ fontSize: '0.78rem', color: '#1d4ed8', fontWeight: 700, marginTop: '0.25rem' }}>
-                          = {Math.round(Number(initialStock) * Number(packQty) * 100) / 100} {looseUnit}s
+                          = {Math.round(Number(initialStock) * Number(packQty))} {looseUnit}s en total
                         </div>
                       )}
                     </div>

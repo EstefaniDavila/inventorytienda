@@ -104,13 +104,17 @@ export const InventoryView: React.FC = () => {
     setIsStockLoading(true);
     setError(null);
     try {
-      const res = await api.getInventory({
-        search: stockSearch,
-        category_id: categoryFilter,
-        brand_id: brandFilter,
-        stock_status: statusFilter,
-      });
+      const [res, prodRes] = await Promise.all([
+        api.getInventory({
+          search: stockSearch,
+          category_id: categoryFilter,
+          brand_id: brandFilter,
+          stock_status: statusFilter,
+        }),
+        api.getProducts({ active: true }),
+      ]);
       setInventory(res.inventory);
+      setProducts(prodRes.products);
 
       // Load KPI badges
       const [lowRes, expRes, expiringRes] = await Promise.all([
@@ -650,7 +654,11 @@ export const InventoryView: React.FC = () => {
                       {/* Stock Actual */}
                       <td style={{ textAlign: 'right' }}>
                         {(() => {
-                          const stockDisplay = formatStockWithPacks(item.current_stock, item.base_unit, item.presentations);
+                          const itemPresentations =
+                            item.presentations && item.presentations.length > 0
+                              ? item.presentations
+                              : products.find((p) => p.id === item.id)?.presentations;
+                          const stockDisplay = formatStockWithPacks(item.current_stock, item.base_unit, itemPresentations);
                           return (
                             <div>
                               <span
@@ -680,7 +688,11 @@ export const InventoryView: React.FC = () => {
                       {/* Unidad */}
                       <td>
                         {(() => {
-                          const mainPack = getMainPack(item.presentations);
+                          const itemPresentations =
+                            item.presentations && item.presentations.length > 0
+                              ? item.presentations
+                              : products.find((p) => p.id === item.id)?.presentations;
+                          const mainPack = getMainPack(itemPresentations);
                           if (mainPack) {
                             const packLabel = mainPack.name.split(/\s+x\s+/i)[0].trim() || mainPack.name;
                             return (
@@ -705,9 +717,13 @@ export const InventoryView: React.FC = () => {
                       {/* Stock Mínimo */}
                       <td style={{ textAlign: 'right', color: '#475569', fontWeight: 600 }}>
                         {(() => {
-                          const mainPack = getMainPack(item.presentations);
+                          const itemPresentations =
+                            item.presentations && item.presentations.length > 0
+                              ? item.presentations
+                              : products.find((p) => p.id === item.id)?.presentations;
+                          const mainPack = getMainPack(itemPresentations);
                           if (mainPack && item.minimum_stock >= mainPack.quantity_in_base_units) {
-                            const minFmt = formatStockWithPacks(item.minimum_stock, item.base_unit, item.presentations);
+                            const minFmt = formatStockWithPacks(item.minimum_stock, item.base_unit, itemPresentations);
                             return (
                               <div>
                                 <div>{minFmt.primary}</div>
