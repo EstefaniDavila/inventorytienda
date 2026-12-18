@@ -246,6 +246,37 @@ export const PosView: React.FC = () => {
     setCart((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  // Switch between base unit and pack presentations right in the cart
+  const changeCartPresentation = (index: number, presentationId: string) => {
+    const item = cart[index];
+    const prod = item.product;
+    const chosenPres = presentationId
+      ? prod.presentations?.find((pr) => String(pr.id) === presentationId) || null
+      : null;
+
+    const newMult = chosenPres ? Number(chosenPres.quantity_in_base_units) : 1;
+    const availableStock = prod.current_stock ?? 0;
+    const otherBaseUsed = cart
+      .filter((_, idx) => idx !== index && cart[idx].product.id === prod.id)
+      .reduce((sum, i) => sum + i.quantity * (i.presentation ? Number(i.presentation.quantity_in_base_units) : 1), 0);
+
+    if (otherBaseUsed + item.quantity * newMult > availableStock) {
+      triggerError(`Stock insuficiente para "${prod.name}" (${chosenPres?.name || prod.base_unit}). Disponible: ${availableStock}.`);
+      return;
+    }
+
+    const newPrice = chosenPres ? Number(chosenPres.price) : Number(prod.public_price);
+    setCart((prev) => {
+      const updated = [...prev];
+      updated[index] = {
+        ...updated[index],
+        presentation: chosenPres,
+        unit_price: newPrice,
+      };
+      return updated;
+    });
+  };
+
   // Calculations
   const subtotal = useMemo(() => {
     return cart.reduce((sum, item) => sum + item.quantity * item.unit_price, 0);
@@ -584,36 +615,58 @@ export const PosView: React.FC = () => {
               {/* Instant Search Results Dropdown */}
               {searchResults.length > 0 && (
                 <div className="pos-dropdown-results">
-                  {searchResults.map((prod) => (
-                    <div
-                      key={prod.id}
-                      className="pos-dropdown-item"
-                      onClick={() => addProductToCart(prod)}
-                    >
-                      <div style={{ flex: 1, minWidth: 0, paddingRight: '0.75rem' }}>
-                        <div className="pos-dropdown-name">{prod.name}</div>
-                        <div className="pos-dropdown-sub">
-                          <span>Cód: {prod.internal_code}</span>
-                          <span>•</span>
-                          <span style={{ color: (prod.current_stock ?? 0) <= 0 ? '#dc2626' : '#16a34a', fontWeight: 700 }}>
-                            Stock: {prod.current_stock ?? 0} {prod.base_unit}s
-                          </span>
+                  {searchResults.map((prod) => {
+                    const extraPres = (prod.presentations || []).filter(
+                      (pr) => pr.active && pr.can_be_sold && Number(pr.quantity_in_base_units) > 1
+                    );
+
+                    return (
+                      <div
+                        key={prod.id}
+                        className="pos-dropdown-item"
+                        style={{ flexWrap: 'wrap', gap: '0.65rem' }}
+                        onClick={() => addProductToCart(prod)}
+                      >
+                        <div style={{ flex: 1, minWidth: '200px', paddingRight: '0.75rem' }}>
+                          <div className="pos-dropdown-name">{prod.name}</div>
+                          <div className="pos-dropdown-sub">
+                            <span>Cód: {prod.internal_code}</span>
+                            <span>•</span>
+                            <span style={{ color: (prod.current_stock ?? 0) <= 0 ? '#dc2626' : '#16a34a', fontWeight: 700 }}>
+                              Stock: {prod.current_stock ?? 0} {prod.base_unit}s
+                            </span>
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              addProductToCart(prod, null);
+                            }}
+                            className="btn-primary"
+                            style={{ padding: '0.4rem 0.8rem', fontSize: '0.84rem' }}
+                          >
+                            + {prod.base_unit} (S/ {Number(prod.public_price).toFixed(2)})
+                          </button>
+                          {extraPres.map((pr) => (
+                            <button
+                              key={pr.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addProductToCart(prod, pr);
+                              }}
+                              className="btn-secondary"
+                              style={{ padding: '0.4rem 0.8rem', fontSize: '0.84rem' }}
+                            >
+                              + {pr.name} (S/ {Number(pr.price).toFixed(2)})
+                            </button>
+                          ))}
                         </div>
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                        <div className="pos-dropdown-price">
-                          S/ {Number(prod.public_price).toFixed(2)}
-                        </div>
-                        <button
-                          type="button"
-                          className="btn-primary"
-                          style={{ padding: '0.35rem 0.75rem', fontSize: '0.82rem' }}
-                        >
-                          + Agregar
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -665,10 +718,30 @@ export const PosView: React.FC = () => {
                     {/* Product Name & Presentation */}
                     <div className="pos-item-details">
                       <div className="pos-item-title">{item.product.name}</div>
-                      <div className="pos-item-meta">
-                        <span className="pos-presentation-pill">
-                          {item.presentation?.name || 'Unidad'}
-                        </span>
+                      <div className="pos-item-meta" style={{ flexWrap: 'wrap', gap: '0.45rem' }}>
+                        {(item.product.presentations || []).filter((pr) => pr.active && pr.can_be_sold && Number(pr.quantity_in_base_units) > 1).length > 0 ? (
+                          <select
+                            className="form-select"
+                            style={{ width: 'auto', minHeight: '32px', padding: '0.2rem 1.85rem 0.2rem 0.55rem', fontSize: '0.84rem' }}
+                            value={item.presentation?.id ? String(item.presentation.id) : ''}
+                            onChange={(e) => changeCartPresentation(idx, e.target.value)}
+                          >
+                            <option value="">
+                              {item.product.base_unit} (S/ {Number(item.product.public_price).toFixed(2)})
+                            </option>
+                            {(item.product.presentations || [])
+                              .filter((pr) => pr.active && pr.can_be_sold && Number(pr.quantity_in_base_units) > 1)
+                              .map((pr) => (
+                                <option key={pr.id} value={String(pr.id)}>
+                                  {pr.name} (x{pr.quantity_in_base_units}) — S/ {Number(pr.price).toFixed(2)}
+                                </option>
+                              ))}
+                          </select>
+                        ) : (
+                          <span className="pos-presentation-pill">
+                            {item.presentation?.name || item.product.base_unit || 'Unidad'}
+                          </span>
+                        )}
                         <span>S/ {item.unit_price.toFixed(2)} c/u</span>
                       </div>
                     </div>
@@ -685,9 +758,10 @@ export const PosView: React.FC = () => {
                       </button>
                       <input
                         type="number"
-                        min="1"
+                        min="0.01"
+                        step="any"
                         value={item.quantity}
-                        onChange={(e) => updateQuantity(idx, parseInt(e.target.value) || 0)}
+                        onChange={(e) => updateQuantity(idx, parseFloat(e.target.value) || 0)}
                         className="pos-qty-input"
                       />
                       <button

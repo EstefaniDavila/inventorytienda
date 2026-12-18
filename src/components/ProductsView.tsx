@@ -21,18 +21,20 @@ import {
   Eye,
 } from 'lucide-react';
 
-const COMMON_BASE_UNITS = [
-  'unidad',
-  'frasco',
-  'cápsula',
-  'tableta',
-  'sobre',
-  'botella',
-  'bolsa',
-  'pomo',
-  'caja',
-  'ml',
-  'gramo',
+const BASE_UNIT_OPTIONS = [
+  { value: 'unidad', label: 'Unidad (pieza)' },
+  { value: 'cápsula', label: 'Cápsula (suelta)' },
+  { value: 'sobre', label: 'Sobre' },
+  { value: 'sachet', label: 'Sachet' },
+  { value: 'gramo', label: 'Gramo (harinas / granel)' },
+  { value: 'pote', label: 'Pote' },
+  { value: 'frasco', label: 'Frasco' },
+  { value: 'caja', label: 'Caja' },
+  { value: 'bolsa', label: 'Bolsa' },
+  { value: 'tableta', label: 'Tableta' },
+  { value: 'botella', label: 'Botella' },
+  { value: 'pomo', label: 'Pomo' },
+  { value: 'ml', label: 'Mililitro (ml)' },
 ];
 
 const BARCODE_TYPES = ['EAN-13', 'EAN-8', 'UPC', 'CODE-128', 'INTERNAL', 'OTHER'];
@@ -93,8 +95,8 @@ export const ProductsView: React.FC = () => {
   const [brandId, setBrandId] = useState<string>('');
   const [description, setDescription] = useState('');
   const [baseUnit, setBaseUnit] = useState('unidad');
-  const [publicPrice, setPublicPrice] = useState<number | string>('35.00');
-  const [cost, setCost] = useState<number | string>('22.00');
+  const [publicPrice, setPublicPrice] = useState<number | string>('');
+  const [cost, setCost] = useState<number | string>('');
   const [minimumStock, setMinimumStock] = useState<number | string>('10');
   const [initialStock, setInitialStock] = useState<number | string>('');
   const [initialBatchNumber, setInitialBatchNumber] = useState('');
@@ -161,8 +163,8 @@ export const ProductsView: React.FC = () => {
     setBrandId('');
     setDescription('');
     setBaseUnit('unidad');
-    setPublicPrice('35.00');
-    setCost('22.00');
+    setPublicPrice('');
+    setCost('');
     setMinimumStock('10');
     setInitialStock('');
     setInitialBatchNumber('');
@@ -348,14 +350,14 @@ export const ProductsView: React.FC = () => {
   };
 
   // Presentaciones
-  const handleAddPresentation = () => {
+  const handleAddPresentation = (presetName = '', presetQty = 1) => {
     setPresentations([
       ...presentations,
       {
-        name: '',
-        quantity_in_base_units: 1,
-        price: Number(publicPrice) || 0,
-        cost: Number(cost) || 0,
+        name: presetName,
+        quantity_in_base_units: presetQty,
+        price: presetQty > 1 ? Number(((Number(publicPrice) || 0) * presetQty).toFixed(2)) : Number(publicPrice) || 0,
+        cost: presetQty > 1 ? Number(((Number(cost) || 0) * presetQty).toFixed(2)) : Number(cost) || 0,
         barcode: '',
         can_be_sold: true,
         active: true,
@@ -443,17 +445,20 @@ export const ProductsView: React.FC = () => {
         })),
       product_presentations_attributes: presentations
         .filter((pr) => (pr.name && pr.name.trim() !== '') || pr._destroy)
-        .map((pr) => ({
-          id: pr.id,
-          name: pr.name.trim(),
-          quantity_in_base_units: Number(pr.quantity_in_base_units),
-          price: Number(pr.price),
-          cost: Number(pr.cost) || 0,
-          barcode: pr.barcode ? pr.barcode.trim() : null,
-          can_be_sold: pr.can_be_sold,
-          active: pr.active,
-          _destroy: pr._destroy,
-        })),
+        .map((pr) => {
+          const isBaseUnitPres = Number(pr.quantity_in_base_units) === 1 && pr.name?.trim().toLowerCase() === 'unidad';
+          return {
+            id: pr.id,
+            name: pr.name.trim(),
+            quantity_in_base_units: Number(pr.quantity_in_base_units),
+            price: isBaseUnitPres ? Number(publicPrice) : Number(pr.price),
+            cost: isBaseUnitPres ? Number(cost) : Number(pr.cost) || 0,
+            barcode: pr.barcode ? pr.barcode.trim() : null,
+            can_be_sold: pr.can_be_sold,
+            active: pr.active,
+            _destroy: pr._destroy,
+          };
+        }),
     };
 
     if (!editingProduct) {
@@ -1105,22 +1110,37 @@ export const ProductsView: React.FC = () => {
 
                   <div className="form-group">
                     <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
-                      Unidad de venta *
+                      Unidad base de venta *
                     </label>
-                    <input
-                      list="units-list"
-                      type="text"
-                      required
-                      className="inv-form-input"
-                      placeholder="Ej: unidad, frasco, sobre..."
-                      value={baseUnit}
-                      onChange={(e) => setBaseUnit(e.target.value)}
-                    />
-                    <datalist id="units-list">
-                      {COMMON_BASE_UNITS.map((u) => (
-                        <option key={u} value={u} />
+                    <select
+                      className="inv-form-select"
+                      value={BASE_UNIT_OPTIONS.some((u) => u.value === baseUnit) ? baseUnit : '__custom__'}
+                      onChange={(e) => {
+                        if (e.target.value === '__custom__') {
+                          setBaseUnit('');
+                        } else {
+                          setBaseUnit(e.target.value);
+                        }
+                      }}
+                    >
+                      {BASE_UNIT_OPTIONS.map((u) => (
+                        <option key={u.value} value={u.value}>
+                          {u.label}
+                        </option>
                       ))}
-                    </datalist>
+                      <option value="__custom__">Otra unidad (escribir)...</option>
+                    </select>
+                    {!BASE_UNIT_OPTIONS.some((u) => u.value === baseUnit) && (
+                      <input
+                        type="text"
+                        required
+                        className="inv-form-input"
+                        style={{ marginTop: '0.45rem' }}
+                        placeholder="Escribe la unidad (ej: cucharada, ampolla...)"
+                        value={baseUnit}
+                        onChange={(e) => setBaseUnit(e.target.value)}
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -1231,6 +1251,164 @@ export const ProductsView: React.FC = () => {
                     Stock actual registrado: <strong>{editingProduct.current_stock}</strong> {editingProduct.base_unit}(s). Para sumar, restar o agregar vencimientos usa <strong>Inventario → Ajustar stock</strong>.
                   </div>
                 )}
+
+                {/* Formas de venta adicionales (Pote, Caja, Bolsa entera) */}
+                <div
+                  style={{
+                    background: '#f8fafc',
+                    border: '1.5px solid #cbd5e1',
+                    borderRadius: '12px',
+                    padding: '1rem 1.15rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.65rem' }}>
+                    <div>
+                      <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0f172a' }}>
+                        ¿También lo vendes por pote, caja o bolsa entera? (opcional)
+                      </div>
+                      <p style={{ fontSize: '0.84rem', color: '#475569', marginTop: '0.15rem' }}>
+                        Precio suelto: <strong>1 {baseUnit || 'unidad'}</strong> a <strong>S/ {Number(publicPrice || 0).toFixed(2)}</strong>. Si además vendes el envase entero, agrégalo aquí:
+                      </p>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.8rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => handleAddPresentation('Pote entero', 60)}
+                      className="btn-tbl-pres"
+                      style={{ fontSize: '0.84rem', padding: '0.45rem 0.75rem' }}
+                    >
+                      <Plus size={14} /> Por Pote / Frasco
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddPresentation('Caja entera', 30)}
+                      className="btn-tbl-pres"
+                      style={{ fontSize: '0.84rem', padding: '0.45rem 0.75rem' }}
+                    >
+                      <Plus size={14} /> Por Caja entera
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddPresentation('Bolsa entera', 250)}
+                      className="btn-tbl-pres"
+                      style={{ fontSize: '0.84rem', padding: '0.45rem 0.75rem' }}
+                    >
+                      <Plus size={14} /> Por Bolsa entera
+                    </button>
+                  </div>
+
+                  {presentations.filter((pr) => !pr._destroy && !(Number(pr.quantity_in_base_units) === 1 && pr.name?.trim().toLowerCase() === 'unidad')).length === 0 ? (
+                    <p style={{ fontSize: '0.84rem', color: '#64748b', margin: 0 }}>
+                      Solo se venderá por <strong>{baseUnit || 'unidad'}</strong>. Haz clic en uno de los botones de arriba si también vendes entero.
+                    </p>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                      {presentations.map((pr, idx) => {
+                        if (pr._destroy || (Number(pr.quantity_in_base_units) === 1 && pr.name?.trim().toLowerCase() === 'unidad')) return null;
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '1.6fr 1fr 1fr 1.2fr auto',
+                              gap: '0.6rem',
+                              alignItems: 'end',
+                              padding: '0.7rem',
+                              background: '#ffffff',
+                              border: '1px solid #cbd5e1',
+                              borderRadius: '10px',
+                            }}
+                          >
+                            <div>
+                              <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
+                                Nombre (ej: Pote x 60)
+                              </label>
+                              <input
+                                type="text"
+                                required
+                                className="inv-form-input"
+                                style={{ padding: '0.5rem 0.65rem', fontSize: '0.9rem' }}
+                                placeholder="Ej: Caja x 30"
+                                value={pr.name}
+                                onChange={(e) => {
+                                  const updated = [...presentations];
+                                  updated[idx].name = e.target.value;
+                                  setPresentations(updated);
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
+                                Trae ({baseUnit || 'unid.'}s)
+                              </label>
+                              <input
+                                type="number"
+                                min="0.01"
+                                step="any"
+                                required
+                                className="inv-form-input"
+                                style={{ padding: '0.5rem 0.65rem', fontSize: '0.9rem' }}
+                                value={pr.quantity_in_base_units}
+                                onChange={(e) => {
+                                  const updated = [...presentations];
+                                  updated[idx].quantity_in_base_units = Number(e.target.value) || 1;
+                                  setPresentations(updated);
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
+                                Precio entero (S/)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                required
+                                className="inv-form-input"
+                                style={{ padding: '0.5rem 0.65rem', fontSize: '0.9rem' }}
+                                value={pr.price}
+                                onChange={(e) => {
+                                  const updated = [...presentations];
+                                  updated[idx].price = Number(e.target.value) || 0;
+                                  setPresentations(updated);
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
+                                Cód. barras (opcional)
+                              </label>
+                              <input
+                                type="text"
+                                className="inv-form-input font-mono"
+                                style={{ padding: '0.5rem 0.65rem', fontSize: '0.88rem' }}
+                                placeholder="Opcional"
+                                value={pr.barcode || ''}
+                                onChange={(e) => {
+                                  const updated = [...presentations];
+                                  updated[idx].barcode = e.target.value;
+                                  setPresentations(updated);
+                                }}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePresentation(idx)}
+                              className="btn-tbl-deact"
+                              style={{ padding: '0.5rem' }}
+                              title="Quitar"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* OPCIONES AVANZADAS (Colapsables para no abrumar al usuario) */}
@@ -1239,7 +1417,7 @@ export const ProductsView: React.FC = () => {
                 className="adv-accordion-toggle"
                 onClick={() => setShowAdvancedOptions(!showAdvancedOptions)}
               >
-                <span>⚙️ Opciones avanzadas (código interno, stock mínimo, presentaciones...)</span>
+                <span>⚙️ Opciones avanzadas (código interno, stock mínimo, códigos extra...)</span>
                 {showAdvancedOptions ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
               </button>
 
@@ -1405,114 +1583,6 @@ export const ProductsView: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Presentaciones adicionales */}
-                  <div style={{ paddingTop: '0.75rem', borderTop: '1px solid #e2e8f0' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                      <h5 style={{ fontSize: '0.92rem', fontWeight: 700, color: '#0f172a' }}>
-                        Presentaciones adicionales (ej: Caja x 30)
-                      </h5>
-                      <button
-                        type="button"
-                        onClick={handleAddPresentation}
-                        className="btn-tbl-pres"
-                        style={{ fontSize: '0.8rem' }}
-                      >
-                        <Plus size={13} /> Nueva presentación
-                      </button>
-                    </div>
-
-                    {presentations.filter((pr) => !pr._destroy).length === 0 ? (
-                      <p style={{ fontSize: '0.82rem', color: '#64748b' }}>
-                        Solo se venderá en la unidad base ({baseUnit}).
-                      </p>
-                    ) : (
-                      presentations.map((pr, idx) => {
-                        if (pr._destroy) return null;
-                        return (
-                          <div
-                            key={idx}
-                            style={{
-                              display: 'grid',
-                              gridTemplateColumns: '2fr 1fr 1fr 1fr auto',
-                              gap: '0.5rem',
-                              alignItems: 'center',
-                              padding: '0.5rem',
-                              background: '#f8fafc',
-                              border: '1px solid #e2e8f0',
-                              borderRadius: '8px',
-                              marginBottom: '0.5rem',
-                            }}
-                          >
-                            <input
-                              type="text"
-                              required
-                              className="inv-form-input"
-                              style={{ height: '38px', fontSize: '0.85rem' }}
-                              placeholder="Nombre (ej: Caja x 30)"
-                              value={pr.name}
-                              onChange={(e) => {
-                                const updated = [...presentations];
-                                updated[idx].name = e.target.value;
-                                setPresentations(updated);
-                              }}
-                            />
-                            <input
-                              type="number"
-                              min="0.01"
-                              step="any"
-                              required
-                              className="inv-form-input"
-                              style={{ height: '38px', fontSize: '0.85rem' }}
-                              title={`Contenido en ${baseUnit}s`}
-                              placeholder={`Cant (${baseUnit}s)`}
-                              value={pr.quantity_in_base_units}
-                              onChange={(e) => {
-                                const updated = [...presentations];
-                                updated[idx].quantity_in_base_units = Number(e.target.value) || 1;
-                                setPresentations(updated);
-                              }}
-                            />
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              required
-                              className="inv-form-input"
-                              style={{ height: '38px', fontSize: '0.85rem' }}
-                              placeholder="Precio S/"
-                              value={pr.price}
-                              onChange={(e) => {
-                                const updated = [...presentations];
-                                updated[idx].price = Number(e.target.value) || 0;
-                                setPresentations(updated);
-                              }}
-                            />
-                            <input
-                              type="text"
-                              className="inv-form-input font-mono"
-                              style={{ height: '38px', fontSize: '0.85rem' }}
-                              placeholder="Barcode pres."
-                              value={pr.barcode || ''}
-                              onChange={(e) => {
-                                const updated = [...presentations];
-                                updated[idx].barcode = e.target.value;
-                                setPresentations(updated);
-                              }}
-                            />
-                            <button
-                              type="button"
-                              onClick={() => handleRemovePresentation(idx)}
-                              className="btn-tbl-deact"
-                              style={{ padding: '0.35rem' }}
-                              title="Eliminar presentación"
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
                 </div>
               )}
 
