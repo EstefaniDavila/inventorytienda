@@ -398,7 +398,9 @@ export const PosView: React.FC = () => {
       .reduce((sum, i) => sum + i.quantity * (i.presentation ? Number(i.presentation.quantity_in_base_units) : 1), 0);
 
     if (otherBaseUsed + item.quantity * newMult > availableStock) {
-      triggerError(`Stock insuficiente para "${prod.name}" (${chosenPres?.name || prod.base_unit}). Disponible: ${availableStock}.`);
+      triggerError(
+        `No alcanza stock para vender "${prod.name}" por ${chosenPres?.name || prod.base_unit} (necesita ${item.quantity * newMult} ${prod.base_unit}s y solo hay ${availableStock} registradas). Revisa su stock en Productos → Editar.`
+      );
       return;
     }
 
@@ -839,6 +841,28 @@ export const PosView: React.FC = () => {
               )}
             </div>
 
+            {errorMessage && (
+              <div
+                className="alert-error"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  background: '#fef2f2',
+                  border: '1px solid #fecaca',
+                  color: '#991b1b',
+                  padding: '0.75rem 1rem',
+                  borderRadius: '10px',
+                  fontWeight: 600,
+                  margin: '0.75rem 1rem 0',
+                  fontSize: '0.9rem',
+                }}
+              >
+                <AlertCircle size={18} color="#dc2626" style={{ flexShrink: 0 }} />
+                <span>{errorMessage}</span>
+              </div>
+            )}
+
             <div className="pos-cart-list">
               {cart.length === 0 ? (
                 <div className="pos-cart-empty">
@@ -879,11 +903,17 @@ export const PosView: React.FC = () => {
                             </option>
                             {(item.product.presentations || [])
                               .filter((pr) => pr.active && pr.can_be_sold && Number(pr.quantity_in_base_units) > 1)
-                              .map((pr) => (
-                                <option key={pr.id} value={String(pr.id)}>
-                                  {pr.name} (x{pr.quantity_in_base_units}) — S/ {Number(pr.price).toFixed(2)}
-                                </option>
-                              ))}
+                              .map((pr) => {
+                                const needed = item.quantity * Number(pr.quantity_in_base_units);
+                                const avail = item.product.current_stock ?? 0;
+                                const lacksStock = needed > avail;
+                                return (
+                                  <option key={pr.id} value={String(pr.id)}>
+                                    {pr.name} (x{pr.quantity_in_base_units}) — S/ {Number(pr.price).toFixed(2)}
+                                    {lacksStock ? ` (Falta stock: hay ${avail} ${item.product.base_unit}s)` : ''}
+                                  </option>
+                                );
+                              })}
                           </select>
                         ) : (
                           <span className="pos-presentation-pill">
