@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { api } from '../api/client';
+import { formatStockWithPacks } from '../utils/stockFormat';
 import type { Product, ProductPresentation, CashShift, Sale, CreateSalePayload, SalePayment } from '../types';
 import {
   Search,
@@ -619,6 +620,7 @@ export const PosView: React.FC = () => {
                     const extraPres = (prod.presentations || []).filter(
                       (pr) => pr.active && pr.can_be_sold && Number(pr.quantity_in_base_units) > 1
                     );
+                    const stockSummary = formatStockWithPacks(prod.current_stock ?? 0, prod.base_unit, prod.presentations);
 
                     return (
                       <div
@@ -633,7 +635,7 @@ export const PosView: React.FC = () => {
                             <span>Cód: {prod.internal_code}</span>
                             <span>•</span>
                             <span style={{ color: (prod.current_stock ?? 0) <= 0 ? '#dc2626' : '#16a34a', fontWeight: 700 }}>
-                              Stock: {prod.current_stock ?? 0} {prod.base_unit}s
+                              Stock: {stockSummary.primary} {stockSummary.detail || ''}
                             </span>
                           </div>
                         </div>

@@ -189,6 +189,13 @@ export interface InventoryItem {
   minimum_stock: number;
   stock_status: 'normal' | 'bajo' | 'agotado';
   tracks_expiration: boolean;
+  presentations?: Array<{
+    id: number;
+    name: string;
+    quantity_in_base_units: number;
+    can_be_sold: boolean;
+    active: boolean;
+  }>;
 }
 
 export interface InventoryMovement {

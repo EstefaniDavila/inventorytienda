@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api/client';
+import { formatStockWithPacks } from '../utils/stockFormat';
 import type { Brand, Category, Product, ProductBarcode, ProductPresentation, BarcodeLookupResult } from '../types';
 import {
   Package,
@@ -35,6 +36,17 @@ const BASE_UNIT_OPTIONS = [
   { value: 'botella', label: 'Botella' },
   { value: 'pomo', label: 'Pomo' },
   { value: 'ml', label: 'Mililitro (ml)' },
+];
+
+const PACK_CONTAINER_OPTIONS = ['Frasco', 'Pote', 'Caja', 'Bolsa', 'Paquete'];
+
+const LOOSE_UNIT_OPTIONS = [
+  { value: 'cápsula', label: 'Cápsula' },
+  { value: 'sobre', label: 'Sobre' },
+  { value: 'sachet', label: 'Sachet' },
+  { value: 'gramo', label: 'Gramo' },
+  { value: 'tableta', label: 'Tableta' },
+  { value: 'unidad', label: 'Unidad' },
 ];
 
 const BARCODE_TYPES = ['EAN-13', 'EAN-8', 'UPC', 'CODE-128', 'INTERNAL', 'OTHER'];
@@ -105,6 +117,17 @@ export const ProductsView: React.FC = () => {
   const [allowsFractionalSale, setAllowsFractionalSale] = useState(false);
   const [active, setActive] = useState(true);
 
+  // Modo de venta sencillo (Solo 1 forma vs Entero + Suelto)
+  const [saleMode, setSaleMode] = useState<'single' | 'pack_and_loose'>('single');
+  const [packType, setPackType] = useState('Frasco');
+  const [packQty, setPackQty] = useState<string>('30');
+  const [looseUnit, setLooseUnit] = useState('cápsula');
+  const [packPrice, setPackPrice] = useState<string>('');
+  const [packCost, setPackCost] = useState<string>('');
+  const [loosePrice, setLoosePrice] = useState<string>('');
+  const [packBarcode, setPackBarcode] = useState('');
+  const [convertExistingStock, setConvertExistingStock] = useState(true);
+
   // Colecciones anidadas
   const [barcodes, setBarcodes] = useState<ProductBarcode[]>([]);
   const [presentations, setPresentations] = useState<ProductPresentation[]>([]);
@@ -173,6 +196,16 @@ export const ProductsView: React.FC = () => {
     setAllowsFractionalSale(false);
     setActive(true);
     setShowAdvancedOptions(false);
+
+    setSaleMode('single');
+    setPackType('Frasco');
+    setPackQty('30');
+    setLooseUnit('cápsula');
+    setPackPrice('');
+    setPackCost('');
+    setLoosePrice('');
+    setPackBarcode('');
+    setConvertExistingStock(true);
 
     // Plantilla inicial de código y presentación
     setBarcodes([
@@ -243,6 +276,50 @@ export const ProductsView: React.FC = () => {
             },
           ]
     );
+
+    const existingPack = (p.presentations || []).find(
+      (pr) => pr.active && Number(pr.quantity_in_base_units) > 1
+    );
+
+    if (existingPack) {
+      const guessedType =
+        PACK_CONTAINER_OPTIONS.find((opt) =>
+          existingPack.name.toLowerCase().includes(opt.toLowerCase())
+        ) || 'Frasco';
+      setSaleMode('pack_and_loose');
+      setPackType(guessedType);
+      setPackQty(String(existingPack.quantity_in_base_units));
+      setLooseUnit(p.base_unit || 'cápsula');
+      setPackPrice(String(existingPack.price));
+      setPackCost(
+        existingPack.cost && Number(existingPack.cost) > 0
+          ? String(existingPack.cost)
+          : String((Number(p.cost) * Number(existingPack.quantity_in_base_units)).toFixed(2))
+      );
+      setLoosePrice(String(p.public_price));
+      setPackBarcode(existingPack.barcode || '');
+      setConvertExistingStock(false);
+    } else {
+      const guessedFromBase =
+        PACK_CONTAINER_OPTIONS.find((opt) =>
+          (p.base_unit || '').toLowerCase().includes(opt.toLowerCase())
+        ) || 'Frasco';
+      setSaleMode('single');
+      setPackType(guessedFromBase);
+      setPackQty('30');
+      setLooseUnit(
+        guessedFromBase === 'Caja'
+          ? 'sobre'
+          : guessedFromBase === 'Bolsa'
+          ? 'gramo'
+          : 'cápsula'
+      );
+      setPackPrice(String(p.public_price || ''));
+      setPackCost(String(p.cost || ''));
+      setLoosePrice('');
+      setPackBarcode('');
+      setConvertExistingStock((p.current_stock ?? 0) > 0);
+    }
 
     setFormError(null);
     setFormScanInput('');
@@ -349,33 +426,6 @@ export const ProductsView: React.FC = () => {
     }
   };
 
-  // Presentaciones
-  const handleAddPresentation = (presetName = '', presetQty = 1) => {
-    setPresentations([
-      ...presentations,
-      {
-        name: presetName,
-        quantity_in_base_units: presetQty,
-        price: presetQty > 1 ? Number(((Number(publicPrice) || 0) * presetQty).toFixed(2)) : Number(publicPrice) || 0,
-        cost: presetQty > 1 ? Number(((Number(cost) || 0) * presetQty).toFixed(2)) : Number(cost) || 0,
-        barcode: '',
-        can_be_sold: true,
-        active: true,
-      },
-    ]);
-  };
-
-  const handleRemovePresentation = (index: number) => {
-    const pres = presentations[index];
-    if (pres.id) {
-      setPresentations(
-        presentations.map((p, i) => (i === index ? { ...p, _destroy: true } : p))
-      );
-    } else {
-      setPresentations(presentations.filter((_, i) => i !== index));
-    }
-  };
-
   // Códigos de barras adicionales
   const handleAddBarcode = () => {
     setBarcodes([
@@ -420,15 +470,83 @@ export const ProductsView: React.FC = () => {
     setIsSaving(true);
     setFormError(null);
 
+    const parsedPackQty = Number(packQty);
+    if (saleMode === 'pack_and_loose') {
+      if (!looseUnit.trim()) {
+        setFormError('Elige la unidad suelta (ej: cápsula, sobre, gramo).');
+        setIsSaving(false);
+        return;
+      }
+      if (!parsedPackQty || parsedPackQty <= 1) {
+        setFormError('La cantidad que trae cada envase debe ser mayor a 1 (ej: 30, 25, 60).');
+        setIsSaving(false);
+        return;
+      }
+      if (packPrice === '' || Number(packPrice) < 0 || loosePrice === '' || Number(loosePrice) < 0) {
+        setFormError('Ingresa tanto el precio del envase entero como el precio por unidad suelta.');
+        setIsSaving(false);
+        return;
+      }
+    }
+
+    const effectiveBaseUnit = saleMode === 'pack_and_loose' ? looseUnit.trim() : baseUnit.trim();
+    const effectivePublicPrice = saleMode === 'pack_and_loose' ? Number(loosePrice) : Number(publicPrice);
+    const effectiveCost =
+      saleMode === 'pack_and_loose'
+        ? Number(((Number(packCost) || 0) / parsedPackQty).toFixed(2))
+        : Number(cost);
+
+    let syncedPresentations = presentations.filter((pr) => (pr.name && pr.name.trim() !== '') || pr._destroy);
+
+    if (saleMode === 'pack_and_loose') {
+      const basePres = syncedPresentations.find(
+        (pr) => !pr._destroy && Number(pr.quantity_in_base_units) === 1
+      );
+      const packPres = syncedPresentations.find(
+        (pr) => !pr._destroy && Number(pr.quantity_in_base_units) > 1
+      );
+      const otherPres = syncedPresentations.filter(
+        (pr) => pr !== basePres && pr !== packPres
+      );
+
+      syncedPresentations = [
+        ...otherPres,
+        {
+          id: basePres?.id,
+          name: 'Unidad',
+          quantity_in_base_units: 1,
+          price: effectivePublicPrice,
+          cost: effectiveCost,
+          barcode: basePres?.barcode || '',
+          can_be_sold: true,
+          active: true,
+        },
+        {
+          id: packPres?.id,
+          name: `${packType} x ${parsedPackQty}`,
+          quantity_in_base_units: parsedPackQty,
+          price: Number(packPrice),
+          cost: Number(packCost) || 0,
+          barcode: packBarcode.trim(),
+          can_be_sold: true,
+          active: true,
+        },
+      ];
+    } else {
+      syncedPresentations = syncedPresentations
+        .map((pr) => (Number(pr.quantity_in_base_units) > 1 && pr.id ? { ...pr, _destroy: true } : pr))
+        .filter((pr) => Number(pr.quantity_in_base_units) === 1 || pr._destroy);
+    }
+
     const payload = {
       name: name.trim(),
       internal_code: internalCode.trim() || undefined,
       category_id: Number(categoryId),
       brand_id: brandId ? Number(brandId) : null,
       description: description.trim() || null,
-      base_unit: baseUnit.trim(),
-      public_price: Number(publicPrice),
-      cost: Number(cost),
+      base_unit: effectiveBaseUnit,
+      public_price: effectivePublicPrice,
+      cost: effectiveCost,
       minimum_stock: Number(minimumStock) || 0,
       tracks_expiration: tracksExpiration,
       allows_fractional_sale: allowsFractionalSale,
@@ -443,27 +561,29 @@ export const ProductsView: React.FC = () => {
           active: b.active,
           _destroy: b._destroy,
         })),
-      product_presentations_attributes: presentations
-        .filter((pr) => (pr.name && pr.name.trim() !== '') || pr._destroy)
-        .map((pr) => {
-          const isBaseUnitPres = Number(pr.quantity_in_base_units) === 1 && pr.name?.trim().toLowerCase() === 'unidad';
-          return {
-            id: pr.id,
-            name: pr.name.trim(),
-            quantity_in_base_units: Number(pr.quantity_in_base_units),
-            price: isBaseUnitPres ? Number(publicPrice) : Number(pr.price),
-            cost: isBaseUnitPres ? Number(cost) : Number(pr.cost) || 0,
-            barcode: pr.barcode ? pr.barcode.trim() : null,
-            can_be_sold: pr.can_be_sold,
-            active: pr.active,
-            _destroy: pr._destroy,
-          };
-        }),
+      product_presentations_attributes: syncedPresentations.map((pr) => {
+        const isBaseUnitPres =
+          saleMode === 'single' &&
+          Number(pr.quantity_in_base_units) === 1 &&
+          pr.name?.trim().toLowerCase() === 'unidad';
+        return {
+          id: pr.id,
+          name: pr.name.trim(),
+          quantity_in_base_units: Number(pr.quantity_in_base_units),
+          price: isBaseUnitPres ? effectivePublicPrice : Number(pr.price),
+          cost: isBaseUnitPres ? effectiveCost : Number(pr.cost) || 0,
+          barcode: pr.barcode ? pr.barcode.trim() : null,
+          can_be_sold: pr.can_be_sold,
+          active: pr.active,
+          _destroy: pr._destroy,
+        };
+      }),
     };
 
     if (!editingProduct) {
       if (initialStock !== '' && Number(initialStock) > 0) {
-        (payload as any).initial_stock = Number(initialStock);
+        const mult = saleMode === 'pack_and_loose' ? parsedPackQty : 1;
+        (payload as any).initial_stock = Number(initialStock) * mult;
       }
       if (initialBatchNumber.trim()) {
         (payload as any).batch_number = initialBatchNumber.trim();
@@ -471,6 +591,13 @@ export const ProductsView: React.FC = () => {
       if (initialExpirationDate) {
         (payload as any).expiration_date = initialExpirationDate;
       }
+    } else if (
+      saleMode === 'pack_and_loose' &&
+      convertExistingStock &&
+      (editingProduct.current_stock ?? 0) > 0 &&
+      !(editingProduct.presentations || []).some((pr) => pr.active && Number(pr.quantity_in_base_units) > 1)
+    ) {
+      (payload as any).convert_stock_multiplier = parsedPackQty;
     }
 
     if (imageFile && imagePreview) {
@@ -726,17 +853,29 @@ export const ProductsView: React.FC = () => {
 
                     {/* Stock */}
                     <td>
-                      <span
-                        className={`stock-pill ${
-                          stockVal > minStock
-                            ? 'stock-pill-ok'
-                            : stockVal > 0
-                            ? 'stock-pill-low'
-                            : 'stock-pill-out'
-                        }`}
-                      >
-                        {stockVal} {p.base_unit}s
-                      </span>
+                      {(() => {
+                        const stockInfo = formatStockWithPacks(stockVal, p.base_unit, p.presentations);
+                        return (
+                          <div>
+                            <span
+                              className={`stock-pill ${
+                                stockVal > minStock
+                                  ? 'stock-pill-ok'
+                                  : stockVal > 0
+                                  ? 'stock-pill-low'
+                                  : 'stock-pill-out'
+                              }`}
+                            >
+                              {stockInfo.primary}
+                            </span>
+                            {stockInfo.detail && (
+                              <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.2rem', fontWeight: 600 }}>
+                                {stockInfo.detail}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Estado */}
@@ -1107,75 +1246,274 @@ export const ProductsView: React.FC = () => {
                       ))}
                     </select>
                   </div>
-
-                  <div className="form-group">
-                    <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
-                      Unidad base de venta *
-                    </label>
-                    <select
-                      className="inv-form-select"
-                      value={BASE_UNIT_OPTIONS.some((u) => u.value === baseUnit) ? baseUnit : '__custom__'}
-                      onChange={(e) => {
-                        if (e.target.value === '__custom__') {
-                          setBaseUnit('');
-                        } else {
-                          setBaseUnit(e.target.value);
-                        }
-                      }}
-                    >
-                      {BASE_UNIT_OPTIONS.map((u) => (
-                        <option key={u.value} value={u.value}>
-                          {u.label}
-                        </option>
-                      ))}
-                      <option value="__custom__">Otra unidad (escribir)...</option>
-                    </select>
-                    {!BASE_UNIT_OPTIONS.some((u) => u.value === baseUnit) && (
-                      <input
-                        type="text"
-                        required
-                        className="inv-form-input"
-                        style={{ marginTop: '0.45rem' }}
-                        placeholder="Escribe la unidad (ej: cucharada, ampolla...)"
-                        value={baseUnit}
-                        onChange={(e) => setBaseUnit(e.target.value)}
-                      />
-                    )}
-                  </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                  <div className="form-group">
-                    <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
-                      Precio de venta (S/) *
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      required
-                      className="inv-form-input"
-                      placeholder="0.00"
-                      value={publicPrice}
-                      onChange={(e) => setPublicPrice(e.target.value)}
-                    />
+                {/* Selector sencillo de forma de venta */}
+                <div
+                  style={{
+                    background: '#f8fafc',
+                    border: '1.5px solid #cbd5e1',
+                    borderRadius: '12px',
+                    padding: '1rem 1.15rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.9rem',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0f172a', marginBottom: '0.45rem' }}>
+                      ¿Cómo se vende este producto? *
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.65rem' }}>
+                      <button
+                        type="button"
+                        onClick={() => setSaleMode('single')}
+                        style={{
+                          padding: '0.75rem 0.9rem',
+                          borderRadius: '10px',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          border: saleMode === 'single' ? '2px solid #2563eb' : '1.5px solid #cbd5e1',
+                          background: saleMode === 'single' ? '#eff6ff' : '#ffffff',
+                          color: '#0f172a',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, fontSize: '0.94rem', color: saleMode === 'single' ? '#1d4ed8' : '#0f172a' }}>
+                          1. Solo una forma de venta
+                        </div>
+                        <div style={{ fontSize: '0.8rem', color: '#475569', marginTop: '0.15rem' }}>
+                          Ej: solo por frasco sellado, solo por unidad o solo por sobre
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSaleMode('pack_and_loose');
+                          if (!packPrice && publicPrice) setPackPrice(String(publicPrice));
+                          if (!packCost && cost) setPackCost(String(cost));
+                        }}
+                        style={{
+                          padding: '0.75rem 0.9rem',
+                          borderRadius: '10px',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          border: saleMode === 'pack_and_loose' ? '2px solid #2563eb' : '1.5px solid #cbd5e1',
+                          background: saleMode === 'pack_and_loose' ? '#eff6ff' : '#ffffff',
+                          color: '#0f172a',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, fontSize: '0.94rem', color: saleMode === 'pack_and_loose' ? '#1d4ed8' : '#0f172a' }}>
+                          2. Envase entero Y también suelto
+                        </div>
+                        <div style={{ fontSize: '0.8rem', color: '#475569', marginTop: '0.15rem' }}>
+                          Ej: Frasco x 30 cápsulas, Caja x 25 sobres, Bolsa x 250g
+                        </div>
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="form-group">
-                    <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
-                      Costo (S/) *
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      required
-                      className="inv-form-input"
-                      placeholder="0.00"
-                      value={cost}
-                      onChange={(e) => setCost(e.target.value)}
-                    />
-                  </div>
+                  {saleMode === 'single' ? (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem' }}>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label style={{ fontSize: '0.9rem', fontWeight: 600, color: '#0f172a' }}>
+                          Unidad de venta *
+                        </label>
+                        <select
+                          className="inv-form-select"
+                          value={BASE_UNIT_OPTIONS.some((u) => u.value === baseUnit) ? baseUnit : '__custom__'}
+                          onChange={(e) => {
+                            if (e.target.value === '__custom__') {
+                              setBaseUnit('');
+                            } else {
+                              setBaseUnit(e.target.value);
+                            }
+                          }}
+                        >
+                          {BASE_UNIT_OPTIONS.map((u) => (
+                            <option key={u.value} value={u.value}>
+                              {u.label}
+                            </option>
+                          ))}
+                          <option value="__custom__">Otra unidad (escribir)...</option>
+                        </select>
+                        {!BASE_UNIT_OPTIONS.some((u) => u.value === baseUnit) && (
+                          <input
+                            type="text"
+                            required
+                            className="inv-form-input"
+                            style={{ marginTop: '0.45rem' }}
+                            placeholder="Escribe la unidad..."
+                            value={baseUnit}
+                            onChange={(e) => setBaseUnit(e.target.value)}
+                          />
+                        )}
+                      </div>
+
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label style={{ fontSize: '0.9rem', fontWeight: 600, color: '#0f172a' }}>
+                          Precio de venta (S/) *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          required
+                          className="inv-form-input"
+                          placeholder="0.00"
+                          value={publicPrice}
+                          onChange={(e) => setPublicPrice(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label style={{ fontSize: '0.9rem', fontWeight: 600, color: '#0f172a' }}>
+                          Costo (S/) *
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          required
+                          className="inv-form-input"
+                          placeholder="0.00"
+                          value={cost}
+                          onChange={(e) => setCost(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
+                            Envase entero *
+                          </label>
+                          <select
+                            className="inv-form-select"
+                            value={packType}
+                            onChange={(e) => setPackType(e.target.value)}
+                          >
+                            {PACK_CONTAINER_OPTIONS.map((opt) => (
+                              <option key={opt} value={opt}>{opt}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
+                            ¿Cuántas trae adentro? *
+                          </label>
+                          <input
+                            type="number"
+                            min="2"
+                            step="any"
+                            required
+                            className="inv-form-input"
+                            placeholder="Ej: 30, 25, 60"
+                            value={packQty}
+                            onChange={(e) => setPackQty(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
+                            Unidad suelta adentro *
+                          </label>
+                          <select
+                            className="inv-form-select"
+                            value={LOOSE_UNIT_OPTIONS.some((u) => u.value === looseUnit) ? looseUnit : '__custom__'}
+                            onChange={(e) => {
+                              if (e.target.value === '__custom__') {
+                                setLooseUnit('');
+                              } else {
+                                setLooseUnit(e.target.value);
+                              }
+                            }}
+                          >
+                            {LOOSE_UNIT_OPTIONS.map((u) => (
+                              <option key={u.value} value={u.value}>{u.label}</option>
+                            ))}
+                            <option value="__custom__">Otra unidad...</option>
+                          </select>
+                          {!LOOSE_UNIT_OPTIONS.some((u) => u.value === looseUnit) && (
+                            <input
+                              type="text"
+                              required
+                              className="inv-form-input"
+                              style={{ marginTop: '0.45rem' }}
+                              placeholder="Ej: tableta, ml..."
+                              value={looseUnit}
+                              onChange={(e) => setLooseUnit(e.target.value)}
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
+                            Precio {packType} entero (S/) *
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            required
+                            className="inv-form-input"
+                            placeholder="Ej: 175.00"
+                            value={packPrice}
+                            onChange={(e) => setPackPrice(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
+                            Costo {packType} entero (S/) *
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            required
+                            className="inv-form-input"
+                            placeholder="Ej: 83.00"
+                            value={packCost}
+                            onChange={(e) => setPackCost(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
+                            Precio por 1 {looseUnit || 'unidad'} suelta (S/) *
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            required
+                            className="inv-form-input"
+                            placeholder={packPrice && Number(packQty) > 0 ? `Sugerido: ${(Number(packPrice) / Number(packQty)).toFixed(2)}` : 'Ej: 6.50'}
+                            value={loosePrice}
+                            onChange={(e) => setLoosePrice(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label style={{ fontSize: '0.85rem', fontWeight: 600, color: '#475569' }}>
+                          Código de barras del {packType} (opcional — solo si es distinto al código de arriba)
+                        </label>
+                        <input
+                          type="text"
+                          className="inv-form-input font-mono"
+                          placeholder="Opcional"
+                          value={packBarcode}
+                          onChange={(e) => setPackBarcode(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Stock inicial y Fecha de vencimiento opcionales al crear */}
@@ -1192,12 +1530,16 @@ export const ProductsView: React.FC = () => {
                       Stock inicial y vencimiento (opcional)
                     </div>
                     <p style={{ fontSize: '0.84rem', color: '#475569', marginBottom: '0.85rem' }}>
-                      Si ya tienes unidades en tienda, pon la cantidad aquí (y su vencimiento si aplica). Si aún no hay stock, déjalo vacío.
+                      {saleMode === 'pack_and_loose'
+                        ? `Escribe cuántos ${packType.toLowerCase()}s enteros tienes en tienda (el sistema los multiplica por ${Number(packQty) || 0} ${looseUnit || 'unid.'}s automáticamente).`
+                        : 'Si ya tienes unidades en tienda, pon la cantidad aquí (y su vencimiento si aplica). Si aún no hay stock, déjalo vacío.'}
                     </p>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
                       <div className="form-group" style={{ margin: 0 }}>
                         <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#334155' }}>
-                          Stock inicial (opcional)
+                          {saleMode === 'pack_and_loose'
+                            ? `Stock inicial (${packType}s enteros)`
+                            : 'Stock inicial (opcional)'}
                         </label>
                         <input
                           type="number"
@@ -1208,6 +1550,11 @@ export const ProductsView: React.FC = () => {
                           value={initialStock}
                           onChange={(e) => setInitialStock(e.target.value)}
                         />
+                        {saleMode === 'pack_and_loose' && Number(initialStock) > 0 && Number(packQty) > 0 && (
+                          <div style={{ fontSize: '0.8rem', color: '#1d4ed8', fontWeight: 700, marginTop: '0.3rem' }}>
+                            = {Number(initialStock) * Number(packQty)} {looseUnit}s en total
+                          </div>
+                        )}
                       </div>
 
                       <div className="form-group" style={{ margin: 0 }}>
@@ -1242,173 +1589,49 @@ export const ProductsView: React.FC = () => {
                       background: '#eff6ff',
                       border: '1px solid #bfdbfe',
                       borderRadius: '10px',
-                      padding: '0.75rem 1rem',
+                      padding: '0.85rem 1rem',
                       fontSize: '0.9rem',
                       color: '#1e3a8a',
                       fontWeight: 500,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.55rem',
                     }}
                   >
-                    Stock actual registrado: <strong>{editingProduct.current_stock}</strong> {editingProduct.base_unit}(s). Para sumar, restar o agregar vencimientos usa <strong>Inventario → Ajustar stock</strong>.
+                    <div>
+                      Stock actual registrado:{' '}
+                      <strong>
+                        {formatStockWithPacks(
+                          editingProduct.current_stock ?? 0,
+                          editingProduct.base_unit,
+                          editingProduct.presentations
+                        ).primary}
+                      </strong>{' '}
+                      {formatStockWithPacks(
+                        editingProduct.current_stock ?? 0,
+                        editingProduct.base_unit,
+                        editingProduct.presentations
+                      ).detail || ''}
+                      . Para sumar, restar o agregar vencimientos usa <strong>Inventario → Ajustar stock</strong>.
+                    </div>
+
+                    {saleMode === 'pack_and_loose' &&
+                      (editingProduct.current_stock ?? 0) > 0 &&
+                      !(editingProduct.presentations || []).some((pr) => pr.active && Number(pr.quantity_in_base_units) > 1) &&
+                      Number(packQty) > 1 && (
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', fontWeight: 700, color: '#1d4ed8', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={convertExistingStock}
+                            onChange={(e) => setConvertExistingStock(e.target.checked)}
+                          />
+                          <span>
+                            Convertir mi stock actual ({editingProduct.current_stock}) a {editingProduct.current_stock} {packType}(s) = {(editingProduct.current_stock ?? 0) * Number(packQty)} {looseUnit}s
+                          </span>
+                        </label>
+                      )}
                   </div>
                 )}
-
-                {/* Formas de venta adicionales (Pote, Caja, Bolsa entera) */}
-                <div
-                  style={{
-                    background: '#f8fafc',
-                    border: '1.5px solid #cbd5e1',
-                    borderRadius: '12px',
-                    padding: '1rem 1.15rem',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '0.65rem' }}>
-                    <div>
-                      <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0f172a' }}>
-                        ¿También lo vendes por pote, caja o bolsa entera? (opcional)
-                      </div>
-                      <p style={{ fontSize: '0.84rem', color: '#475569', marginTop: '0.15rem' }}>
-                        Precio suelto: <strong>1 {baseUnit || 'unidad'}</strong> a <strong>S/ {Number(publicPrice || 0).toFixed(2)}</strong>. Si además vendes el envase entero, agrégalo aquí:
-                      </p>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.8rem' }}>
-                    <button
-                      type="button"
-                      onClick={() => handleAddPresentation('Pote entero', 60)}
-                      className="btn-tbl-pres"
-                      style={{ fontSize: '0.84rem', padding: '0.45rem 0.75rem' }}
-                    >
-                      <Plus size={14} /> Por Pote / Frasco
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAddPresentation('Caja entera', 30)}
-                      className="btn-tbl-pres"
-                      style={{ fontSize: '0.84rem', padding: '0.45rem 0.75rem' }}
-                    >
-                      <Plus size={14} /> Por Caja entera
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAddPresentation('Bolsa entera', 250)}
-                      className="btn-tbl-pres"
-                      style={{ fontSize: '0.84rem', padding: '0.45rem 0.75rem' }}
-                    >
-                      <Plus size={14} /> Por Bolsa entera
-                    </button>
-                  </div>
-
-                  {presentations.filter((pr) => !pr._destroy && !(Number(pr.quantity_in_base_units) === 1 && pr.name?.trim().toLowerCase() === 'unidad')).length === 0 ? (
-                    <p style={{ fontSize: '0.84rem', color: '#64748b', margin: 0 }}>
-                      Solo se venderá por <strong>{baseUnit || 'unidad'}</strong>. Haz clic en uno de los botones de arriba si también vendes entero.
-                    </p>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                      {presentations.map((pr, idx) => {
-                        if (pr._destroy || (Number(pr.quantity_in_base_units) === 1 && pr.name?.trim().toLowerCase() === 'unidad')) return null;
-                        return (
-                          <div
-                            key={idx}
-                            style={{
-                              display: 'grid',
-                              gridTemplateColumns: '1.6fr 1fr 1fr 1.2fr auto',
-                              gap: '0.6rem',
-                              alignItems: 'end',
-                              padding: '0.7rem',
-                              background: '#ffffff',
-                              border: '1px solid #cbd5e1',
-                              borderRadius: '10px',
-                            }}
-                          >
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
-                                Nombre (ej: Pote x 60)
-                              </label>
-                              <input
-                                type="text"
-                                required
-                                className="inv-form-input"
-                                style={{ padding: '0.5rem 0.65rem', fontSize: '0.9rem' }}
-                                placeholder="Ej: Caja x 30"
-                                value={pr.name}
-                                onChange={(e) => {
-                                  const updated = [...presentations];
-                                  updated[idx].name = e.target.value;
-                                  setPresentations(updated);
-                                }}
-                              />
-                            </div>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
-                                Trae ({baseUnit || 'unid.'}s)
-                              </label>
-                              <input
-                                type="number"
-                                min="0.01"
-                                step="any"
-                                required
-                                className="inv-form-input"
-                                style={{ padding: '0.5rem 0.65rem', fontSize: '0.9rem' }}
-                                value={pr.quantity_in_base_units}
-                                onChange={(e) => {
-                                  const updated = [...presentations];
-                                  updated[idx].quantity_in_base_units = Number(e.target.value) || 1;
-                                  setPresentations(updated);
-                                }}
-                              />
-                            </div>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
-                                Precio entero (S/)
-                              </label>
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                required
-                                className="inv-form-input"
-                                style={{ padding: '0.5rem 0.65rem', fontSize: '0.9rem' }}
-                                value={pr.price}
-                                onChange={(e) => {
-                                  const updated = [...presentations];
-                                  updated[idx].price = Number(e.target.value) || 0;
-                                  setPresentations(updated);
-                                }}
-                              />
-                            </div>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
-                                Cód. barras (opcional)
-                              </label>
-                              <input
-                                type="text"
-                                className="inv-form-input font-mono"
-                                style={{ padding: '0.5rem 0.65rem', fontSize: '0.88rem' }}
-                                placeholder="Opcional"
-                                value={pr.barcode || ''}
-                                onChange={(e) => {
-                                  const updated = [...presentations];
-                                  updated[idx].barcode = e.target.value;
-                                  setPresentations(updated);
-                                }}
-                              />
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleRemovePresentation(idx)}
-                              className="btn-tbl-deact"
-                              style={{ padding: '0.5rem' }}
-                              title="Quitar"
-                            >
-                              <Trash2 size={16} />
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
               </div>
 
               {/* OPCIONES AVANZADAS (Colapsables para no abrumar al usuario) */}

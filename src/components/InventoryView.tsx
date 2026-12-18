@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api/client';
+import { formatStockWithPacks } from '../utils/stockFormat';
 import type { Category, Brand, Product, ProductBatch, InventoryItem, InventoryMovement } from '../types';
 import {
   Boxes,
@@ -625,20 +626,32 @@ export const InventoryView: React.FC = () => {
 
                       {/* Stock Actual */}
                       <td style={{ textAlign: 'right' }}>
-                        <span
-                          style={{
-                            fontSize: '1.25rem',
-                            fontWeight: 800,
-                            color:
-                              item.current_stock <= 0
-                                ? '#dc2626'
-                                : item.stock_status === 'bajo'
-                                ? '#d97706'
-                                : '#0f172a',
-                          }}
-                        >
-                          {item.current_stock % 1 === 0 ? item.current_stock : item.current_stock.toFixed(2)}
-                        </span>
+                        {(() => {
+                          const stockDisplay = formatStockWithPacks(item.current_stock, item.base_unit, item.presentations);
+                          return (
+                            <div>
+                              <span
+                                style={{
+                                  fontSize: '1.15rem',
+                                  fontWeight: 800,
+                                  color:
+                                    item.current_stock <= 0
+                                      ? '#dc2626'
+                                      : item.stock_status === 'bajo'
+                                      ? '#d97706'
+                                      : '#0f172a',
+                                }}
+                              >
+                                {stockDisplay.detail ? stockDisplay.primary : (item.current_stock % 1 === 0 ? item.current_stock : item.current_stock.toFixed(2))}
+                              </span>
+                              {stockDisplay.detail && (
+                                <div style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600 }}>
+                                  {stockDisplay.detail}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Unidad */}
