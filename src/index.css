@@ -392,37 +392,42 @@ textarea:focus {
 .nav-tabs {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  flex-wrap: wrap;
+  gap: 0.45rem;
   background: #f1f5f9;
-  padding: 0.35rem;
-  border-radius: 12px;
-  border: 1px solid #e2e8f0;
+  padding: 0.4rem;
+  border-radius: 14px;
+  border: 1.5px solid #cbd5e1;
 }
 
 .nav-tab-btn {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  background: transparent;
-  border: none;
-  color: #334155;
-  padding: 0.65rem 1.05rem;
-  border-radius: 8px;
-  font-size: 0.95rem;
-  font-weight: 600;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  color: #1e293b;
+  padding: 0.65rem 1.1rem;
+  border-radius: 10px;
+  font-size: 0.98rem;
+  font-weight: 700;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .nav-tab-btn:hover {
-  color: #0f172a;
-  background: #e2e8f0;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border-color: #93c5fd;
 }
 
-.nav-tab-btn.active {
-  background: #1d4ed8;
+.nav-tab-btn.active,
+.nav-tab-btn.active:hover {
+  background: #16a34a;
+  border-color: #15803d;
   color: #ffffff;
-  box-shadow: 0 4px 12px rgba(29, 78, 216, 0.25);
+  box-shadow: 0 4px 14px rgba(22, 163, 74, 0.35);
+  transform: translateY(-1px);
 }
 
 .nav-user {

@@ -111,6 +111,7 @@ export const ProductsView: React.FC = () => {
   const [cost, setCost] = useState<number | string>('');
   const [minimumStock, setMinimumStock] = useState<number | string>('5');
   const [initialStock, setInitialStock] = useState<number | string>('');
+  const [stockWasEdited, setStockWasEdited] = useState(false);
   const [initialBatchNumber, setInitialBatchNumber] = useState('');
   const [initialExpirationDate, setInitialExpirationDate] = useState('');
   const [tracksExpiration, setTracksExpiration] = useState(false);
@@ -190,6 +191,7 @@ export const ProductsView: React.FC = () => {
     setCost('');
     setMinimumStock('5');
     setInitialStock('');
+    setStockWasEdited(false);
     setInitialBatchNumber('');
     setInitialExpirationDate('');
     setTracksExpiration(false);
@@ -249,14 +251,13 @@ export const ProductsView: React.FC = () => {
     setBaseUnit(p.base_unit);
     setPublicPrice(p.public_price);
     setCost(p.cost);
-    setMinimumStock(p.minimum_stock);
-    setInitialStock('');
     setInitialBatchNumber('');
     setInitialExpirationDate('');
     setTracksExpiration(p.tracks_expiration);
     setAllowsFractionalSale(p.allows_fractional_sale);
     setActive(p.active);
     setShowAdvancedOptions(false);
+    setStockWasEdited(false);
 
     setBarcodes(
       p.barcodes && p.barcodes.length > 0
@@ -289,19 +290,27 @@ export const ProductsView: React.FC = () => {
         PACK_CONTAINER_OPTIONS.find((opt) =>
           existingPack.name.toLowerCase().includes(opt.toLowerCase())
         ) || 'Frasco';
+      const qty = Number(existingPack.quantity_in_base_units) || 1;
+      const cur = Number(p.current_stock ?? 0);
       setSaleMode('pack_and_loose');
       setPackType(guessedType);
-      setPackQty(String(existingPack.quantity_in_base_units));
+      setPackQty(String(qty));
       setLooseUnit(p.base_unit || 'cápsula');
       setPackPrice(String(existingPack.price));
       setPackCost(
         existingPack.cost && Number(existingPack.cost) > 0
           ? String(existingPack.cost)
-          : String((Number(p.cost) * Number(existingPack.quantity_in_base_units)).toFixed(2))
+          : String((Number(p.cost) * qty).toFixed(2))
       );
       setLoosePrice(String(p.public_price));
       setPackBarcode(existingPack.barcode || '');
       setConvertExistingStock(false);
+      setInitialStock(String(Math.round((cur / qty) * 100) / 100));
+      setMinimumStock(
+        p.minimum_stock >= qty
+          ? String(Math.round((p.minimum_stock / qty) * 100) / 100)
+          : String(p.minimum_stock)
+      );
     } else {
       const guessedFromBase =
         PACK_CONTAINER_OPTIONS.find((opt) =>
@@ -322,6 +331,8 @@ export const ProductsView: React.FC = () => {
       setLoosePrice('');
       setPackBarcode('');
       setConvertExistingStock((p.current_stock ?? 0) > 0);
+      setInitialStock(String(p.current_stock ?? 0));
+      setMinimumStock(String(p.minimum_stock));
     }
 
     setFormError(null);
@@ -541,6 +552,12 @@ export const ProductsView: React.FC = () => {
         .filter((pr) => Number(pr.quantity_in_base_units) === 1 || pr._destroy);
     }
 
+    const stockMultiplier = saleMode === 'pack_and_loose' ? parsedPackQty : 1;
+    const effectiveMinimumStock =
+      saleMode === 'pack_and_loose'
+        ? Math.round((Number(minimumStock) || 0) * parsedPackQty)
+        : Number(minimumStock) || 0;
+
     const payload = {
       name: name.trim(),
       internal_code: internalCode.trim() || undefined,
@@ -550,7 +567,7 @@ export const ProductsView: React.FC = () => {
       base_unit: effectiveBaseUnit,
       public_price: effectivePublicPrice,
       cost: effectiveCost,
-      minimum_stock: Number(minimumStock) || 0,
+      minimum_stock: effectiveMinimumStock,
       tracks_expiration: tracksExpiration || Boolean(initialExpirationDate),
       allows_fractional_sale: allowsFractionalSale,
       active,
@@ -583,8 +600,6 @@ export const ProductsView: React.FC = () => {
       }),
     };
 
-    const stockMultiplier = saleMode === 'pack_and_loose' ? parsedPackQty : 1;
-
     if (!editingProduct) {
       if (initialStock !== '' && Number(initialStock) > 0) {
         (payload as any).initial_stock = Number(initialStock) * stockMultiplier;
@@ -596,16 +611,15 @@ export const ProductsView: React.FC = () => {
         (payload as any).expiration_date = initialExpirationDate;
       }
     } else {
-      if (
+      if (stockWasEdited && initialStock !== '' && Number(initialStock) >= 0) {
+        (payload as any).set_stock = Number(initialStock) * stockMultiplier;
+      } else if (
         saleMode === 'pack_and_loose' &&
         convertExistingStock &&
         (editingProduct.current_stock ?? 0) > 0 &&
         !(editingProduct.presentations || []).some((pr) => pr.active && Number(pr.quantity_in_base_units) > 1)
       ) {
         (payload as any).convert_stock_multiplier = parsedPackQty;
-      }
-      if (initialStock !== '' && Number(initialStock) > 0) {
-        (payload as any).add_stock = Number(initialStock) * stockMultiplier;
       }
       if (initialBatchNumber.trim()) {
         (payload as any).batch_number = initialBatchNumber.trim();
@@ -1574,6 +1588,46 @@ export const ProductsView: React.FC = () => {
                   {editingProduct &&
                     saleMode === 'pack_and_loose' &&
                     (editingProduct.current_stock ?? 0) > 0 &&
+                    Number(packQty) > 1 &&
+                    (editingProduct.current_stock ?? 0) < Number(packQty) && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: '0.6rem',
+                          fontWeight: 600,
+                          fontSize: '0.88rem',
+                          color: '#92400e',
+                          background: '#fffbeb',
+                          border: '1px solid #fcd34d',
+                          borderRadius: '8px',
+                          padding: '0.6rem 0.85rem',
+                          marginBottom: '0.75rem',
+                        }}
+                      >
+                        <span>
+                          Actualmente figuran <strong>{editingProduct.current_stock} {looseUnit}s</strong> sueltas (&lt; 1 {packType}).
+                          ¿En realidad tienes <strong>{editingProduct.current_stock} {packType}s enteros</strong>?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInitialStock(String(editingProduct.current_stock));
+                            setStockWasEdited(true);
+                          }}
+                          className="btn-primary"
+                          style={{ padding: '0.4rem 0.85rem', fontSize: '0.84rem' }}
+                        >
+                          Sí, poner {editingProduct.current_stock} {packType}s ({(editingProduct.current_stock ?? 0) * Number(packQty)} {looseUnit}s)
+                        </button>
+                      </div>
+                    )}
+
+                  {editingProduct &&
+                    saleMode === 'pack_and_loose' &&
+                    (editingProduct.current_stock ?? 0) >= Number(packQty || 2) &&
                     !(editingProduct.presentations || []).some((pr) => pr.active && Number(pr.quantity_in_base_units) > 1) &&
                     Number(packQty) > 1 && (
                       <label
@@ -1607,8 +1661,8 @@ export const ProductsView: React.FC = () => {
                     <div className="form-group" style={{ margin: 0 }}>
                       <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
                         {saleMode === 'pack_and_loose'
-                          ? (editingProduct ? `Agregar más stock (${packType}s enteros)` : `Stock real (${packType}s enteros)`)
-                          : (editingProduct ? `Agregar más stock (${baseUnit || 'unid.'}s)` : `Stock real (${baseUnit || 'unid.'}s)`)}
+                          ? `Stock real (${packType}s enteros)`
+                          : `Stock real (${baseUnit || 'unid.'}s)`}
                       </label>
                       <input
                         type="number"
@@ -1617,18 +1671,23 @@ export const ProductsView: React.FC = () => {
                         className="inv-form-input"
                         placeholder="0"
                         value={initialStock}
-                        onChange={(e) => setInitialStock(e.target.value)}
+                        onChange={(e) => {
+                          setInitialStock(e.target.value);
+                          setStockWasEdited(true);
+                        }}
                       />
                       {saleMode === 'pack_and_loose' && Number(initialStock) > 0 && Number(packQty) > 0 && (
                         <div style={{ fontSize: '0.78rem', color: '#1d4ed8', fontWeight: 700, marginTop: '0.25rem' }}>
-                          = {Number(initialStock) * Number(packQty)} {looseUnit}s
+                          = {Math.round(Number(initialStock) * Number(packQty) * 100) / 100} {looseUnit}s
                         </div>
                       )}
                     </div>
 
                     <div className="form-group" style={{ margin: 0 }}>
                       <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
-                        Stock mínimo (aviso)
+                        {saleMode === 'pack_and_loose'
+                          ? `Stock mínimo (aviso en ${packType}s)`
+                          : 'Stock mínimo (aviso)'}
                       </label>
                       <input
                         type="number"
