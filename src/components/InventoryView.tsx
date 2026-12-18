@@ -68,6 +68,8 @@ export const InventoryView: React.FC = () => {
   const [adjType, setAdjType] = useState<'adjustment_in' | 'adjustment_out'>('adjustment_in');
   const [adjQuantity, setAdjQuantity] = useState('');
   const [adjUnitCost, setAdjUnitCost] = useState('');
+  const [adjBatchNumber, setAdjBatchNumber] = useState('');
+  const [adjExpirationDate, setAdjExpirationDate] = useState('');
   const [adjNotes, setAdjNotes] = useState('');
   const [isAdjSaving, setIsAdjSaving] = useState(false);
   const [adjMessage, setAdjMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -230,12 +232,16 @@ export const InventoryView: React.FC = () => {
         movement_type: adjType,
         quantity: qty,
         unit_cost: adjUnitCost ? Number(adjUnitCost) : undefined,
+        batch_number: adjType === 'adjustment_in' && !adjBatchId && adjBatchNumber.trim() ? adjBatchNumber.trim() : undefined,
+        expiration_date: adjType === 'adjustment_in' && !adjBatchId && adjExpirationDate ? adjExpirationDate : undefined,
         notes: adjNotes.trim(),
       });
 
       setAdjMessage({ type: 'success', text: '✓ Ajuste de inventario registrado exitosamente en el sistema.' });
       setAdjQuantity('');
       setAdjUnitCost('');
+      setAdjBatchNumber('');
+      setAdjExpirationDate('');
       setAdjNotes('');
       setAdjBatchId('');
       // Reload stats
@@ -1201,6 +1207,32 @@ export const InventoryView: React.FC = () => {
                 onChange={(e) => setAdjUnitCost(e.target.value)}
               />
             </div>
+
+            {/* Lote y Fecha de vencimiento opcionales en Entrada nueva */}
+            {adjType === 'adjustment_in' && !adjBatchId && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+                <div className="inv-form-group" style={{ marginBottom: 0 }}>
+                  <label className="inv-form-label">Fecha de vencimiento (Opcional)</label>
+                  <input
+                    type="date"
+                    className="inv-form-input"
+                    value={adjExpirationDate}
+                    onChange={(e) => setAdjExpirationDate(e.target.value)}
+                  />
+                </div>
+
+                <div className="inv-form-group" style={{ marginBottom: 0 }}>
+                  <label className="inv-form-label">Código de lote (Opcional)</label>
+                  <input
+                    type="text"
+                    className="inv-form-input"
+                    placeholder="Auto si lo dejas vacío"
+                    value={adjBatchNumber}
+                    onChange={(e) => setAdjBatchNumber(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Motivo */}
             <div className="inv-form-group">

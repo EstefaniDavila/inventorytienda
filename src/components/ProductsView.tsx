@@ -96,6 +96,9 @@ export const ProductsView: React.FC = () => {
   const [publicPrice, setPublicPrice] = useState<number | string>('35.00');
   const [cost, setCost] = useState<number | string>('22.00');
   const [minimumStock, setMinimumStock] = useState<number | string>('10');
+  const [initialStock, setInitialStock] = useState<number | string>('');
+  const [initialBatchNumber, setInitialBatchNumber] = useState('');
+  const [initialExpirationDate, setInitialExpirationDate] = useState('');
   const [tracksExpiration, setTracksExpiration] = useState(false);
   const [allowsFractionalSale, setAllowsFractionalSale] = useState(false);
   const [active, setActive] = useState(true);
@@ -161,6 +164,9 @@ export const ProductsView: React.FC = () => {
     setPublicPrice('35.00');
     setCost('22.00');
     setMinimumStock('10');
+    setInitialStock('');
+    setInitialBatchNumber('');
+    setInitialExpirationDate('');
     setTracksExpiration(false);
     setAllowsFractionalSale(false);
     setActive(true);
@@ -449,6 +455,18 @@ export const ProductsView: React.FC = () => {
           _destroy: pr._destroy,
         })),
     };
+
+    if (!editingProduct) {
+      if (initialStock !== '' && Number(initialStock) > 0) {
+        (payload as any).initial_stock = Number(initialStock);
+      }
+      if (initialBatchNumber.trim()) {
+        (payload as any).batch_number = initialBatchNumber.trim();
+      }
+      if (initialExpirationDate) {
+        (payload as any).expiration_date = initialExpirationDate;
+      }
+    }
 
     if (imageFile && imagePreview) {
       (payload as any).image = imagePreview;
@@ -1139,6 +1157,80 @@ export const ProductsView: React.FC = () => {
                     />
                   </div>
                 </div>
+
+                {/* Stock inicial y Fecha de vencimiento opcionales al crear */}
+                {!editingProduct ? (
+                  <div
+                    style={{
+                      background: '#f8fafc',
+                      border: '1.5px solid #cbd5e1',
+                      borderRadius: '12px',
+                      padding: '1rem 1.15rem',
+                    }}
+                  >
+                    <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0f172a', marginBottom: '0.25rem' }}>
+                      Stock inicial y vencimiento (opcional)
+                    </div>
+                    <p style={{ fontSize: '0.84rem', color: '#475569', marginBottom: '0.85rem' }}>
+                      Si ya tienes unidades en tienda, pon la cantidad aquí (y su vencimiento si aplica). Si aún no hay stock, déjalo vacío.
+                    </p>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#334155' }}>
+                          Stock inicial (opcional)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          className="inv-form-input"
+                          placeholder="0"
+                          value={initialStock}
+                          onChange={(e) => setInitialStock(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#334155' }}>
+                          Fecha de vencimiento (opcional)
+                        </label>
+                        <input
+                          type="date"
+                          className="inv-form-input"
+                          value={initialExpirationDate}
+                          onChange={(e) => setInitialExpirationDate(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#334155' }}>
+                          Lote (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          className="inv-form-input"
+                          placeholder="Auto si lo dejas vacío"
+                          value={initialBatchNumber}
+                          onChange={(e) => setInitialBatchNumber(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      background: '#eff6ff',
+                      border: '1px solid #bfdbfe',
+                      borderRadius: '10px',
+                      padding: '0.75rem 1rem',
+                      fontSize: '0.9rem',
+                      color: '#1e3a8a',
+                      fontWeight: 500,
+                    }}
+                  >
+                    Stock actual registrado: <strong>{editingProduct.current_stock}</strong> {editingProduct.base_unit}(s). Para sumar, restar o agregar vencimientos usa <strong>Inventario → Ajustar stock</strong>.
+                  </div>
+                )}
               </div>
 
               {/* OPCIONES AVANZADAS (Colapsables para no abrumar al usuario) */}

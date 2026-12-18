@@ -219,6 +219,8 @@ export interface InventoryAdjustmentPayload {
   movement_type: 'adjustment_in' | 'adjustment_out';
   quantity: number;
   unit_cost?: number;
+  batch_number?: string;
+  expiration_date?: string;
   notes: string;
 }
 

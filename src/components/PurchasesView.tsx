@@ -329,22 +329,6 @@ export const PurchasesView: React.FC = () => {
       return;
     }
 
-    // Validate batch/expiration for products tracking expiration
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const prod = line.selectedProduct;
-      if (prod?.tracks_expiration) {
-        if (!line.batch_number.trim()) {
-          setCreateError(`El producto "${prod.name}" requiere número de lote obligatorio.`);
-          return;
-        }
-        if (!line.expiration_date.trim()) {
-          setCreateError(`El producto "${prod.name}" requiere fecha de vencimiento obligatoria.`);
-          return;
-        }
-      }
-    }
-
     setIsSaving(true);
     setCreateError(null);
 
@@ -831,7 +815,6 @@ export const PurchasesView: React.FC = () => {
                     const baseQty = (Number(line.quantity) || 0) * presUnits;
                     const lineSubtotal = (Number(line.quantity) || 0) * (Number(line.unit_cost) || 0);
                     const costPerBase = presUnits > 0 ? (Number(line.unit_cost) || 0) / presUnits : 0;
-                    const tracksExp = line.selectedProduct?.tracks_expiration;
 
                     return (
                       <div key={idx} className="purchase-item-card">
@@ -908,33 +891,6 @@ export const PurchasesView: React.FC = () => {
                               className="form-input font-mono"
                               value={line.unit_cost}
                               onChange={(e) => handleLineChange(idx, 'unit_cost', e.target.value)}
-                            />
-                          </div>
-
-                          {/* Lote */}
-                          <div className="form-group">
-                            <label className="form-label">
-                              Lote {tracksExp && <span style={{ color: '#dc2626' }}>*</span>}
-                            </label>
-                            <input
-                              type="text"
-                              className="form-input font-mono uppercase"
-                              placeholder="Ej. LOT-2026-001"
-                              value={line.batch_number}
-                              onChange={(e) => handleLineChange(idx, 'batch_number', e.target.value)}
-                            />
-                          </div>
-
-                          {/* Vencimiento */}
-                          <div className="form-group">
-                            <label className="form-label">
-                              Vencimiento {tracksExp && <span style={{ color: '#dc2626' }}>*</span>}
-                            </label>
-                            <input
-                              type="date"
-                              className="form-input"
-                              value={line.expiration_date}
-                              onChange={(e) => handleLineChange(idx, 'expiration_date', e.target.value)}
                             />
                           </div>
 
@@ -1075,7 +1031,6 @@ export const PurchasesView: React.FC = () => {
                       <th>Presentación</th>
                       <th>Cantidad</th>
                       <th>Costo</th>
-                      <th>Lote / Vence</th>
                       <th style={{ textAlign: 'right' }}>Subtotal</th>
                     </tr>
                   </thead>
@@ -1086,15 +1041,6 @@ export const PurchasesView: React.FC = () => {
                         <td>{item.presentation_name || 'Unidad base'}</td>
                         <td>{item.quantity}</td>
                         <td>S/ {Number(item.unit_cost).toFixed(2)}</td>
-                        <td>
-                          {item.batch_number ? (
-                            <span style={{ fontFamily: 'monospace', fontSize: '0.85rem' }}>
-                              Lote: {item.batch_number} {item.expiration_date && `(Vence: ${item.expiration_date})`}
-                            </span>
-                          ) : (
-                            <span style={{ color: '#94a3b8' }}>—</span>
-                          )}
-                        </td>
                         <td style={{ textAlign: 'right', fontWeight: 700, color: '#15803d' }}>
                           S/ {Number(item.subtotal).toFixed(2)}
                         </td>
