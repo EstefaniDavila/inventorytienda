@@ -67,7 +67,7 @@ export const InventoryView: React.FC = () => {
   const [adjProductId, setAdjProductId] = useState('');
   const [adjBatchId, setAdjBatchId] = useState('');
   const [adjType, setAdjType] = useState<'adjustment_in' | 'adjustment_out'>('adjustment_in');
-  const [adjUnitMode, setAdjUnitMode] = useState<'pack' | 'loose'>('pack');
+  const [adjPackQty, setAdjPackQty] = useState('');
   const [adjQuantity, setAdjQuantity] = useState('');
   const [adjUnitCost, setAdjUnitCost] = useState('');
   const [adjBatchNumber, setAdjBatchNumber] = useState('');
@@ -215,14 +215,13 @@ export const InventoryView: React.FC = () => {
       api.getBatches({ product_id: Number(adjProductId), with_stock: true }).then((res) => {
         setProductBatchesForAdj(res.batches);
       });
-      const prod = products.find((p) => String(p.id) === adjProductId);
-      setAdjUnitMode(getMainPack(prod?.presentations) ? 'pack' : 'loose');
     } else {
       setProductBatchesForAdj([]);
-      setAdjUnitMode('loose');
     }
     setAdjBatchId('');
-  }, [adjProductId, products]);
+    setAdjPackQty('');
+    setAdjQuantity('');
+  }, [adjProductId]);
 
   const handleSaveAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -230,9 +229,19 @@ export const InventoryView: React.FC = () => {
       setAdjMessage({ type: 'error', text: 'Debe seleccionar un producto.' });
       return;
     }
-    const rawQty = Number(adjQuantity);
-    if (!rawQty || rawQty <= 0) {
-      setAdjMessage({ type: 'error', text: 'La cantidad debe ser mayor a 0.' });
+
+    const packMultiplier = selectedAdjPack ? Number(selectedAdjPack.quantity_in_base_units) : 1;
+    const packsEntered = selectedAdjPack ? Number(adjPackQty || 0) : 0;
+    const looseEntered = Number(adjQuantity || 0);
+
+    if (packsEntered < 0 || looseEntered < 0) {
+      setAdjMessage({ type: 'error', text: 'Las cantidades no pueden ser negativas.' });
+      return;
+    }
+
+    const baseQty = Math.round((packsEntered * packMultiplier + looseEntered) * 100) / 100;
+    if (!baseQty || baseQty <= 0) {
+      setAdjMessage({ type: 'error', text: 'Ingresa al menos una cantidad mayor a 0.' });
       return;
     }
     if (!adjNotes.trim()) {
@@ -240,11 +249,6 @@ export const InventoryView: React.FC = () => {
       return;
     }
 
-    const packMultiplier =
-      selectedAdjPack && adjUnitMode === 'pack'
-        ? Number(selectedAdjPack.quantity_in_base_units)
-        : 1;
-    const baseQty = Math.round(rawQty * packMultiplier * 100) / 100;
     const baseUnitCost = adjUnitCost
       ? Math.round((Number(adjUnitCost) / packMultiplier) * 10000) / 10000
       : undefined;
@@ -265,6 +269,7 @@ export const InventoryView: React.FC = () => {
       });
 
       setAdjMessage({ type: 'success', text: '✓ Ajuste de inventario registrado exitosamente en el sistema.' });
+      setAdjPackQty('');
       setAdjQuantity('');
       setAdjUnitCost('');
       setAdjBatchNumber('');
@@ -273,7 +278,6 @@ export const InventoryView: React.FC = () => {
       setAdjBatchId('');
       // Reload stats & products
       fetchStock();
-      api.getProducts({ active: true }).then((res) => setProducts(res.products)).catch(() => {});
     } catch (err: any) {
       setAdjMessage({ type: 'error', text: err.message || 'Error al registrar ajuste de inventario' });
     } finally {
@@ -1197,12 +1201,12 @@ export const InventoryView: React.FC = () => {
           ======================================================== */}
       {activeTab === 'adjustments' && (
         <div className="inv-card" style={{ maxWidth: '780px', margin: '0 auto' }}>
-          <div style={{ marginBottom: '1.5rem', textAlign: 'center' }}>
+          <div style={{ marginBottom: '1.25rem', textAlign: 'center' }}>
             <h2 className="inv-title" style={{ fontSize: '1.6rem', marginBottom: '0.5rem' }}>
               Ajustar inventario
             </h2>
-            <p className="inv-subtitle" style={{ fontSize: '0.95rem', maxWidth: '620px', margin: '0 auto' }}>
-              Utiliza esta opción cuando necesites corregir una diferencia entre el stock registrado en el sistema y el stock físico real.
+            <p className="inv-subtitle" style={{ fontSize: '0.95rem', maxWidth: '640px', margin: '0 auto' }}>
+              Las <strong>Compras confirmadas</strong> y las <strong>Ventas en Caja</strong> actualizan el stock automáticamente. Usa esta pantalla solo para correcciones físicas (merma, rotura o conteo inicial).
             </p>
           </div>
 
@@ -1292,56 +1296,6 @@ export const InventoryView: React.FC = () => {
               )}
             </div>
 
-            {/* Selector de Envase entero vs Unidad suelta cuando aplica */}
-            {selectedAdjProduct && selectedAdjPack && (
-              <div className="inv-form-group">
-                <label className="inv-form-label">¿Cómo deseas contar el ajuste?</label>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
-                  <button
-                    type="button"
-                    onClick={() => setAdjUnitMode('pack')}
-                    style={{
-                      padding: '0.7rem 0.9rem',
-                      borderRadius: '10px',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                      border: adjUnitMode === 'pack' ? '2px solid #2563eb' : '1.5px solid #cbd5e1',
-                      background: adjUnitMode === 'pack' ? '#eff6ff' : '#ffffff',
-                      color: '#0f172a',
-                    }}
-                  >
-                    <div style={{ fontWeight: 700, fontSize: '0.94rem', color: adjUnitMode === 'pack' ? '#1d4ed8' : '#0f172a' }}>
-                      Por envase ({selectedAdjPack.name})
-                    </div>
-                    <div style={{ fontSize: '0.8rem', color: '#475569' }}>
-                      Cada uno trae {selectedAdjPack.quantity_in_base_units} {selectedAdjProduct.base_unit}s
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setAdjUnitMode('loose')}
-                    style={{
-                      padding: '0.7rem 0.9rem',
-                      borderRadius: '10px',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                      border: adjUnitMode === 'loose' ? '2px solid #2563eb' : '1.5px solid #cbd5e1',
-                      background: adjUnitMode === 'loose' ? '#eff6ff' : '#ffffff',
-                      color: '#0f172a',
-                    }}
-                  >
-                    <div style={{ fontWeight: 700, fontSize: '0.94rem', color: adjUnitMode === 'loose' ? '#1d4ed8' : '#0f172a' }}>
-                      Por unidad suelta ({selectedAdjProduct.base_unit})
-                    </div>
-                    <div style={{ fontSize: '0.8rem', color: '#475569' }}>
-                      Unidades individuales sueltas
-                    </div>
-                  </button>
-                </div>
-              </div>
-            )}
-
             {/* Lote (si tiene lotes) */}
             {productBatchesForAdj.length > 0 && (
               <div className="inv-form-group">
@@ -1364,36 +1318,85 @@ export const InventoryView: React.FC = () => {
               </div>
             )}
 
-            {/* Cantidad */}
-            <div className="inv-form-group">
-              <label className="inv-form-label">
-                {selectedAdjPack && adjUnitMode === 'pack'
-                  ? `Cantidad de ${selectedAdjPack.name.split(/\s+x\s+/i)[0].trim()}s a ${adjType === 'adjustment_in' ? 'ingresar' : 'retirar'}`
-                  : `Cantidad de ${selectedAdjProduct?.base_unit ? `${selectedAdjProduct.base_unit}s` : 'unidades'} a ${adjType === 'adjustment_in' ? 'ingresar' : 'retirar'}`}{' '}
-                <span style={{ color: '#dc2626' }}>*</span>
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0.01"
-                className="inv-form-input"
-                style={{ fontSize: '1.2rem', fontWeight: 700 }}
-                placeholder="Ej. 10"
-                value={adjQuantity}
-                onChange={(e) => setAdjQuantity(e.target.value)}
-                required
-              />
-              {selectedAdjPack && adjUnitMode === 'pack' && Number(adjQuantity) > 0 && (
-                <div style={{ fontSize: '0.88rem', color: '#1d4ed8', fontWeight: 700, marginTop: '0.35rem' }}>
-                  = {Math.round(Number(adjQuantity) * Number(selectedAdjPack.quantity_in_base_units) * 100) / 100} {selectedAdjProduct?.base_unit}s en total
+            {/* Cantidad combinada: Envases sellados + Unidades sueltas en un solo movimiento */}
+            {selectedAdjPack ? (
+              <div
+                className="inv-form-group"
+                style={{
+                  background: '#f8fafc',
+                  border: '1.5px solid #cbd5e1',
+                  borderRadius: '12px',
+                  padding: '1rem 1.15rem',
+                }}
+              >
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '0.9rem' }}>
+                  <div>
+                    <label className="inv-form-label" style={{ marginBottom: '0.35rem' }}>
+                      {selectedAdjPack.name.split(/\s+x\s+/i)[0].trim()}s sellados a {adjType === 'adjustment_in' ? 'ingresar' : 'retirar'}
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="0"
+                      className="inv-form-input"
+                      style={{ fontSize: '1.15rem', fontWeight: 700 }}
+                      placeholder="0"
+                      value={adjPackQty}
+                      onChange={(e) => setAdjPackQty(e.target.value)}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="inv-form-label" style={{ marginBottom: '0.35rem' }}>
+                      {selectedAdjProduct?.base_unit}s sueltas a {adjType === 'adjustment_in' ? 'ingresar' : 'retirar'}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      className="inv-form-input"
+                      style={{ fontSize: '1.15rem', fontWeight: 700 }}
+                      placeholder="0"
+                      value={adjQuantity}
+                      onChange={(e) => setAdjQuantity(e.target.value)}
+                    />
+                  </div>
                 </div>
-              )}
-            </div>
+
+                {(Number(adjPackQty || 0) > 0 || Number(adjQuantity || 0) > 0) && (
+                  <div style={{ fontSize: '0.92rem', color: '#1d4ed8', fontWeight: 700, marginTop: '0.65rem' }}>
+                    = Total del ajuste:{' '}
+                    {Math.round(
+                      (Number(adjPackQty || 0) * Number(selectedAdjPack.quantity_in_base_units) + Number(adjQuantity || 0)) * 100
+                    ) / 100}{' '}
+                    {selectedAdjProduct?.base_unit}s ({Number(adjPackQty || 0)} × {selectedAdjPack.quantity_in_base_units} + {Number(adjQuantity || 0)} sueltas)
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="inv-form-group">
+                <label className="inv-form-label">
+                  Cantidad de {selectedAdjProduct?.base_unit ? `${selectedAdjProduct.base_unit}s` : 'unidades'} a {adjType === 'adjustment_in' ? 'ingresar' : 'retirar'}{' '}
+                  <span style={{ color: '#dc2626' }}>*</span>
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  className="inv-form-input"
+                  style={{ fontSize: '1.2rem', fontWeight: 700 }}
+                  placeholder="Ej. 10"
+                  value={adjQuantity}
+                  onChange={(e) => setAdjQuantity(e.target.value)}
+                  required
+                />
+              </div>
+            )}
 
             {/* Costo Unitario (Opcional) */}
             <div className="inv-form-group">
               <label className="inv-form-label">
-                {selectedAdjPack && adjUnitMode === 'pack'
+                {selectedAdjPack
                   ? `Costo por ${selectedAdjPack.name.split(/\s+x\s+/i)[0].trim()} (S/) (Opcional)`
                   : 'Costo unitario referencial (S/) (Opcional)'}
               </label>
