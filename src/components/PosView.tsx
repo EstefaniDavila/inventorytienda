@@ -45,7 +45,6 @@ export const PosView: React.FC = () => {
   // Catalog State for fast searching
   const [catalog, setCatalog] = useState<Product[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [barcodeInput, setBarcodeInput] = useState('');
   const [isScanning, setIsScanning] = useState(false);
 
   // Cart State
@@ -188,28 +187,165 @@ export const PosView: React.FC = () => {
 
     triggerSuccess(`✓ Agregado: ${product.name} ${presentation ? `(${presentation.name})` : ''}`);
     setSearchQuery('');
-    setBarcodeInput('');
   };
 
-  // Handle Scanner HID Input
+  const normalizeSearchText = (text: string) =>
+    text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+  const findExactCodeMatch = (rawCode: string, list: Product[]): { product: Product; presentation: ProductPresentation | null } | null => {
+    const clean = rawCode.trim().toLowerCase();
+    if (!clean) return null;
+
+    for (const p of list) {
+      if ((p.barcodes || []).some((b) => b.active !== false && b.barcode.trim().toLowerCase() === clean)) {
+        return { product: p, presentation: null };
+      }
+      const matchedPres = (p.presentations || []).find(
+        (pr) => pr.active !== false && pr.barcode && pr.barcode.trim().toLowerCase() === clean
+      );
+      if (matchedPres) {
+        return { product: p, presentation: matchedPres };
+      }
+      if (p.internal_code.trim().toLowerCase() === clean) {
+        return { product: p, presentation: null };
+      }
+    }
+    return null;
+  };
+
+  const filterCatalogMatches = (rawQuery: string, list: Product[]): Product[] => {
+    const q = normalizeSearchText(rawQuery);
+    if (!q) return [];
+    const rawLower = rawQuery.trim().toLowerCase();
+
+    return list
+      .filter((p) => {
+        const nameNorm = normalizeSearchText(p.name || '');
+        const codeNorm = (p.internal_code || '').toLowerCase();
+        const catNorm = normalizeSearchText(p.category?.name || '');
+        const brandNorm = normalizeSearchText(p.brand?.name || '');
+        const hasBarcodeMatch = (p.barcodes || []).some((b) =>
+          (b.barcode || '').toLowerCase().includes(rawLower)
+        );
+        const hasPresBarcodeMatch = (p.presentations || []).some((pr) =>
+          (pr.barcode || '').toLowerCase().includes(rawLower)
+        );
+
+        return (
+          nameNorm.includes(q) ||
+          codeNorm.includes(rawLower) ||
+          hasBarcodeMatch ||
+          hasPresBarcodeMatch ||
+          brandNorm.includes(q) ||
+          catNorm.includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aExact =
+          a.internal_code.toLowerCase() === rawLower ||
+          (a.barcodes || []).some((bc) => bc.barcode.toLowerCase() === rawLower);
+        const bExact =
+          b.internal_code.toLowerCase() === rawLower ||
+          (b.barcodes || []).some((bc) => bc.barcode.toLowerCase() === rawLower);
+        if (aExact !== bExact) return aExact ? -1 : 1;
+
+        const aStarts = normalizeSearchText(a.name).startsWith(q);
+        const bStarts = normalizeSearchText(b.name).startsWith(q);
+        if (aStarts !== bStarts) return aStarts ? -1 : 1;
+
+        return a.name.localeCompare(b.name);
+      })
+      .slice(0, 8);
+  };
+
+  // Unified Scanner & Name/Code Search Submit
   const handleBarcodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const code = barcodeInput.trim();
-    if (!code) return;
+    const query = searchQuery.trim();
+    if (!query) return;
 
+    // 1. Coincidencia exacta local (código de barras de producto, presentación o código interno)
+    const localExact = findExactCodeMatch(query, catalog);
+    if (localExact) {
+      const extraPres = (localExact.product.presentations || []).filter(
+        (pr) => pr.active && pr.can_be_sold && Number(pr.quantity_in_base_units) > 1
+      );
+      if (localExact.presentation || extraPres.length === 0) {
+        addProductToCart(localExact.product, localExact.presentation);
+      } else {
+        triggerSuccess(`Encontrado: ${localExact.product.name}. Elige abajo la presentación.`);
+      }
+      return;
+    }
+
+    // 2. Coincidencia por nombre o texto en el catálogo cargado
+    const localTextMatches = filterCatalogMatches(query, catalog);
+    if (localTextMatches.length === 1) {
+      const onlyMatch = localTextMatches[0];
+      const extraPres = (onlyMatch.presentations || []).filter(
+        (pr) => pr.active && pr.can_be_sold && Number(pr.quantity_in_base_units) > 1
+      );
+      if (extraPres.length === 0) {
+        addProductToCart(onlyMatch, null);
+      } else {
+        triggerSuccess(`Producto encontrado: ${onlyMatch.name}. Selecciona cómo lo vendes abajo.`);
+      }
+      return;
+    }
+    if (localTextMatches.length > 1) {
+      triggerSuccess(`Se encontraron ${localTextMatches.length} productos. Haz clic en el que buscas abajo.`);
+      return;
+    }
+
+    // 3. Si no está en memoria local (ej. recién creado), buscar en el servidor
     setIsScanning(true);
     try {
-      const result = await api.lookupBarcode(code);
-      if (result && result.product) {
-        addProductToCart(result.product, result.matched_presentation || null);
+      try {
+        const result = await api.lookupBarcode(query);
+        if (result && result.product) {
+          addProductToCart(result.product, result.matched_presentation || null);
+          loadCatalog();
+          return;
+        }
+      } catch {
+        // No era código exacto; probar búsqueda general por nombre/código
+      }
+
+      const searchRes = await api.getProducts({ search: query, active: true });
+      const found = searchRes.products || [];
+      if (found.length > 0) {
+        setCatalog((prev) => {
+          const existingIds = new Set(prev.map((item) => item.id));
+          const merged = [...prev];
+          for (const item of found) {
+            if (!existingIds.has(item.id)) merged.push(item);
+          }
+          return merged;
+        });
+
+        if (found.length === 1) {
+          const extraPres = (found[0].presentations || []).filter(
+            (pr) => pr.active && pr.can_be_sold && Number(pr.quantity_in_base_units) > 1
+          );
+          if (extraPres.length === 0) {
+            addProductToCart(found[0], null);
+          } else {
+            triggerSuccess(`Producto encontrado: ${found[0].name}. Selecciona cómo lo vendes abajo.`);
+          }
+        } else {
+          triggerSuccess(`Se encontraron ${found.length} productos. Elige uno de la lista.`);
+        }
       } else {
-        triggerError(`No se encontró ningún producto con el código "${code}".`);
+        triggerError(`No se encontró ningún producto llamado o con código "${query}".`);
       }
     } catch (err: any) {
-      triggerError(`Error al buscar código de barras: ${err.message || 'Código no encontrado'}`);
+      triggerError(`Error al buscar producto: ${err.message || 'Intente nuevamente'}`);
     } finally {
       setIsScanning(false);
-      setBarcodeInput('');
     }
   };
 
@@ -287,13 +423,9 @@ export const PosView: React.FC = () => {
     return Math.max(0, subtotal - (saleDiscount || 0));
   }, [subtotal, saleDiscount]);
 
-  // Filtered products for manual search
+  // Filtered products for instant search (name, internal code, barcodes, brand, category)
   const searchResults = useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    const q = searchQuery.toLowerCase();
-    return catalog
-      .filter((p) => p.name.toLowerCase().includes(q) || p.internal_code.toLowerCase().includes(q))
-      .slice(0, 6);
+    return filterCatalogMatches(searchQuery, catalog);
   }, [catalog, searchQuery]);
 
   // Open Checkout Modal
@@ -562,56 +694,63 @@ export const PosView: React.FC = () => {
       <div className="pos-layout">
         {/* Left Column: Fast Scanner & Shopping Cart */}
         <div className="pos-main-col">
-          {/* Quick Scanner Bar */}
+          {/* Unified Scanner & Name/Code Search Bar */}
           <div className="pos-scan-card">
             <div className="pos-scan-label">
               <Search size={16} color="#2563eb" />
               <span>AGREGAR PRODUCTO</span>
             </div>
-            <p style={{ fontSize: '0.82rem', color: '#64748b', marginBottom: '0.75rem' }}>
-              Escanee el código de barras con el lector o busque el producto por nombre
+            <p style={{ fontSize: '0.86rem', color: '#475569', marginBottom: '0.75rem' }}>
+              Escanee el código de barras o escriba el nombre / código del producto en este mismo cuadro:
             </p>
 
-            <form onSubmit={handleBarcodeSubmit} className="pos-scan-group">
-              <div className="pos-scan-input-wrapper">
-                <input
-                  ref={barcodeInputRef}
-                  type="text"
-                  placeholder="Escanee el código de barras aquí..."
-                  value={barcodeInput}
-                  onChange={(e) => setBarcodeInput(e.target.value)}
-                  className="pos-scan-input"
-                  autoFocus
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={isScanning || !barcodeInput.trim()}
-                className="pos-btn-scan"
-              >
-                {isScanning ? <RotateCcw size={18} className="animate-spin" /> : <Search size={18} />}
-                <span>Escanear</span>
-              </button>
-            </form>
-
-            {/* Manual Text Search Input */}
-            <div className="pos-search-wrapper">
-              <Search size={16} className="pos-search-icon" />
-              <input
-                type="text"
-                placeholder="Buscar producto por nombre o código..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pos-search-input"
-              />
-              {searchQuery && (
+            <div style={{ position: 'relative' }}>
+              <form onSubmit={handleBarcodeSubmit} className="pos-scan-group">
+                <div className="pos-scan-input-wrapper">
+                  <input
+                    ref={barcodeInputRef}
+                    type="text"
+                    placeholder="Escanee código de barras o escriba el nombre (ej: Tocolecic)..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="pos-scan-input"
+                    style={{ paddingRight: searchQuery ? '2.5rem' : '1rem' }}
+                    autoFocus
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        barcodeInputRef.current?.focus();
+                      }}
+                      title="Limpiar búsqueda"
+                      style={{
+                        position: 'absolute',
+                        right: '12px',
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        background: 'none',
+                        border: 'none',
+                        color: '#64748b',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <X size={18} />
+                    </button>
+                  )}
+                </div>
                 <button
-                  onClick={() => setSearchQuery('')}
-                  style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
+                  type="submit"
+                  disabled={isScanning || !searchQuery.trim()}
+                  className="pos-btn-scan"
                 >
-                  <X size={16} />
+                  {isScanning ? <RotateCcw size={18} className="animate-spin" /> : <Search size={18} />}
+                  <span>Buscar / Agregar</span>
                 </button>
-              )}
+              </form>
 
               {/* Instant Search Results Dropdown */}
               {searchResults.length > 0 && (
@@ -621,6 +760,7 @@ export const PosView: React.FC = () => {
                       (pr) => pr.active && pr.can_be_sold && Number(pr.quantity_in_base_units) > 1
                     );
                     const stockSummary = formatStockWithPacks(prod.current_stock ?? 0, prod.base_unit, prod.presentations);
+                    const primaryBarcode = (prod.barcodes || []).find((b) => b.active !== false)?.barcode;
 
                     return (
                       <div
@@ -631,8 +771,14 @@ export const PosView: React.FC = () => {
                       >
                         <div style={{ flex: 1, minWidth: '200px', paddingRight: '0.75rem' }}>
                           <div className="pos-dropdown-name">{prod.name}</div>
-                          <div className="pos-dropdown-sub">
+                          <div className="pos-dropdown-sub" style={{ flexWrap: 'wrap' }}>
                             <span>Cód: {prod.internal_code}</span>
+                            {primaryBarcode && (
+                              <>
+                                <span>•</span>
+                                <span>Barras: {primaryBarcode}</span>
+                              </>
+                            )}
                             <span>•</span>
                             <span style={{ color: (prod.current_stock ?? 0) <= 0 ? '#dc2626' : '#16a34a', fontWeight: 700 }}>
                               Stock: {stockSummary.primary} {stockSummary.detail || ''}
@@ -647,7 +793,7 @@ export const PosView: React.FC = () => {
                               addProductToCart(prod, null);
                             }}
                             className="btn-primary"
-                            style={{ padding: '0.4rem 0.8rem', fontSize: '0.84rem' }}
+                            style={{ padding: '0.45rem 0.85rem', fontSize: '0.86rem' }}
                           >
                             + {prod.base_unit} (S/ {Number(prod.public_price).toFixed(2)})
                           </button>
@@ -660,7 +806,7 @@ export const PosView: React.FC = () => {
                                 addProductToCart(prod, pr);
                               }}
                               className="btn-secondary"
-                              style={{ padding: '0.4rem 0.8rem', fontSize: '0.84rem' }}
+                              style={{ padding: '0.45rem 0.85rem', fontSize: '0.86rem' }}
                             >
                               + {pr.name} (S/ {Number(pr.price).toFixed(2)})
                             </button>
