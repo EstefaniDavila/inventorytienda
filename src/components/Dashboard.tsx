@@ -12,7 +12,6 @@ import { PosView } from './PosView';
 import { ExpensesView } from './ExpensesView';
 import {
   LogOut,
-  Layers,
   Shield,
   Building2,
   Package,
@@ -50,8 +49,12 @@ export const Dashboard: React.FC = () => {
       {/* Top Navbar */}
       <header className="navbar">
         <div className="nav-brand">
-          <div className="nav-logo">
-            <Layers size={22} />
+          <div className="nav-logo" style={{ padding: 0, overflow: 'hidden' }}>
+            <img
+              src="/logo-tienda.png"
+              alt="Logo Casa de Productos Naturales Dayan"
+              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+            />
           </div>
           <div>
             <div className="brand-badge-row">
