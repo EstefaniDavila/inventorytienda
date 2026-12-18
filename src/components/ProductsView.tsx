@@ -1392,7 +1392,7 @@ export const ProductsView: React.FC = () => {
 
                       <div className="form-group" style={{ margin: 0 }}>
                         <label style={{ fontSize: '0.9rem', fontWeight: 600, color: '#0f172a' }}>
-                          Precio de venta (S/) *
+                          Precio público (S/) *
                         </label>
                         <input
                           type="number"
@@ -1408,7 +1408,7 @@ export const ProductsView: React.FC = () => {
 
                       <div className="form-group" style={{ margin: 0 }}>
                         <label style={{ fontSize: '0.9rem', fontWeight: 600, color: '#0f172a' }}>
-                          Costo (S/) *
+                          Precio comprador (S/) *
                         </label>
                         <input
                           type="number"
@@ -1493,7 +1493,7 @@ export const ProductsView: React.FC = () => {
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem' }}>
                         <div className="form-group" style={{ margin: 0 }}>
                           <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
-                            Precio {packType} entero (S/) *
+                            Precio público {packType} entero (S/) *
                           </label>
                           <input
                             type="number"
@@ -1509,7 +1509,7 @@ export const ProductsView: React.FC = () => {
 
                         <div className="form-group" style={{ margin: 0 }}>
                           <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
-                            Costo {packType} entero (S/) *
+                            Precio comprador {packType} entero (S/) *
                           </label>
                           <input
                             type="number"
@@ -1525,7 +1525,7 @@ export const ProductsView: React.FC = () => {
 
                         <div className="form-group" style={{ margin: 0 }}>
                           <label style={{ fontSize: '0.88rem', fontWeight: 600, color: '#0f172a' }}>
-                            Precio por 1 {looseUnit || 'unidad'} suelta (S/) *
+                            Precio público por 1 {looseUnit || 'unidad'} suelta (S/) *
                           </label>
                           <input
                             type="number"
