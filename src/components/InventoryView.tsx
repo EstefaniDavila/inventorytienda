@@ -67,6 +67,7 @@ export const InventoryView: React.FC = () => {
   const [adjProductId, setAdjProductId] = useState('');
   const [adjBatchId, setAdjBatchId] = useState('');
   const [adjType, setAdjType] = useState<'adjustment_in' | 'adjustment_out'>('adjustment_in');
+  const [adjUnitMode, setAdjUnitMode] = useState<'pack' | 'loose'>('pack');
   const [adjQuantity, setAdjQuantity] = useState('');
   const [adjUnitCost, setAdjUnitCost] = useState('');
   const [adjBatchNumber, setAdjBatchNumber] = useState('');
@@ -195,17 +196,29 @@ export const InventoryView: React.FC = () => {
     }
   }, [activeTab, batchProductFilter, batchStatusFilter, expiringDays]);
 
+  const getMainPack = (presentations?: { name: string; quantity_in_base_units: number; active?: boolean; can_be_sold?: boolean }[]) => {
+    return (presentations || [])
+      .filter((pr) => pr.active !== false && pr.can_be_sold !== false && Number(pr.quantity_in_base_units) > 1)
+      .sort((a, b) => Number(b.quantity_in_base_units) - Number(a.quantity_in_base_units))[0] || null;
+  };
+
+  const selectedAdjProduct = products.find((p) => String(p.id) === adjProductId) || null;
+  const selectedAdjPack = getMainPack(selectedAdjProduct?.presentations);
+
   // Handle Adjustment Product change
   useEffect(() => {
     if (adjProductId) {
       api.getBatches({ product_id: Number(adjProductId), with_stock: true }).then((res) => {
         setProductBatchesForAdj(res.batches);
       });
+      const prod = products.find((p) => String(p.id) === adjProductId);
+      setAdjUnitMode(getMainPack(prod?.presentations) ? 'pack' : 'loose');
     } else {
       setProductBatchesForAdj([]);
+      setAdjUnitMode('loose');
     }
     setAdjBatchId('');
-  }, [adjProductId]);
+  }, [adjProductId, products]);
 
   const handleSaveAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -213,8 +226,8 @@ export const InventoryView: React.FC = () => {
       setAdjMessage({ type: 'error', text: 'Debe seleccionar un producto.' });
       return;
     }
-    const qty = Number(adjQuantity);
-    if (!qty || qty <= 0) {
+    const rawQty = Number(adjQuantity);
+    if (!rawQty || rawQty <= 0) {
       setAdjMessage({ type: 'error', text: 'La cantidad debe ser mayor a 0.' });
       return;
     }
@@ -222,6 +235,15 @@ export const InventoryView: React.FC = () => {
       setAdjMessage({ type: 'error', text: 'El motivo del ajuste es obligatorio.' });
       return;
     }
+
+    const packMultiplier =
+      selectedAdjPack && adjUnitMode === 'pack'
+        ? Number(selectedAdjPack.quantity_in_base_units)
+        : 1;
+    const baseQty = Math.round(rawQty * packMultiplier * 100) / 100;
+    const baseUnitCost = adjUnitCost
+      ? Math.round((Number(adjUnitCost) / packMultiplier) * 10000) / 10000
+      : undefined;
 
     setIsAdjSaving(true);
     setAdjMessage(null);
@@ -231,8 +253,8 @@ export const InventoryView: React.FC = () => {
         product_id: Number(adjProductId),
         product_batch_id: adjBatchId ? Number(adjBatchId) : undefined,
         movement_type: adjType,
-        quantity: qty,
-        unit_cost: adjUnitCost ? Number(adjUnitCost) : undefined,
+        quantity: baseQty,
+        unit_cost: baseUnitCost,
         batch_number: adjType === 'adjustment_in' && !adjBatchId && adjBatchNumber.trim() ? adjBatchNumber.trim() : undefined,
         expiration_date: adjType === 'adjustment_in' && !adjBatchId && adjExpirationDate ? adjExpirationDate : undefined,
         notes: adjNotes.trim(),
@@ -245,8 +267,9 @@ export const InventoryView: React.FC = () => {
       setAdjExpirationDate('');
       setAdjNotes('');
       setAdjBatchId('');
-      // Reload stats
+      // Reload stats & products
       fetchStock();
+      api.getProducts({ active: true }).then((res) => setProducts(res.products)).catch(() => {});
     } catch (err: any) {
       setAdjMessage({ type: 'error', text: err.message || 'Error al registrar ajuste de inventario' });
     } finally {
@@ -656,14 +679,44 @@ export const InventoryView: React.FC = () => {
 
                       {/* Unidad */}
                       <td>
-                        <span style={{ textTransform: 'capitalize', color: '#475569', fontWeight: 500 }}>
-                          {item.base_unit}s
-                        </span>
+                        {(() => {
+                          const mainPack = getMainPack(item.presentations);
+                          if (mainPack) {
+                            const packLabel = mainPack.name.split(/\s+x\s+/i)[0].trim() || mainPack.name;
+                            return (
+                              <div>
+                                <div style={{ fontWeight: 700, color: '#0f172a', textTransform: 'capitalize' }}>
+                                  {packLabel}
+                                </div>
+                                <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                                  x {mainPack.quantity_in_base_units} {item.base_unit}s
+                                </div>
+                              </div>
+                            );
+                          }
+                          return (
+                            <span style={{ textTransform: 'capitalize', color: '#475569', fontWeight: 600 }}>
+                              {item.base_unit}
+                            </span>
+                          );
+                        })()}
                       </td>
 
                       {/* Stock Mínimo */}
-                      <td style={{ textAlign: 'right', color: '#64748b', fontWeight: 600 }}>
-                        {item.minimum_stock}
+                      <td style={{ textAlign: 'right', color: '#475569', fontWeight: 600 }}>
+                        {(() => {
+                          const mainPack = getMainPack(item.presentations);
+                          if (mainPack && item.minimum_stock >= mainPack.quantity_in_base_units) {
+                            const minFmt = formatStockWithPacks(item.minimum_stock, item.base_unit, item.presentations);
+                            return (
+                              <div>
+                                <div>{minFmt.primary}</div>
+                                {minFmt.detail && <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>{minFmt.detail}</div>}
+                              </div>
+                            );
+                          }
+                          return item.minimum_stock;
+                        })()}
                       </td>
 
                       {/* Estado */}
@@ -844,21 +897,44 @@ export const InventoryView: React.FC = () => {
 
                         {/* Cantidad */}
                         <td style={{ textAlign: 'right' }}>
-                          <span
-                            style={{
-                              fontWeight: 800,
-                              fontSize: '1.05rem',
-                              color: mov.isEntry ? '#16a34a' : '#ea580c',
-                            }}
-                          >
-                            {mov.isEntry ? '+' : '-'}
-                            {m.quantity % 1 === 0 ? m.quantity : m.quantity.toFixed(2)} {m.base_unit}
-                          </span>
+                          {(() => {
+                            const prod = products.find((p) => p.id === m.product_id);
+                            const qtyFmt = formatStockWithPacks(m.quantity, m.base_unit, prod?.presentations);
+                            return (
+                              <div>
+                                <span
+                                  style={{
+                                    fontWeight: 800,
+                                    fontSize: '1.05rem',
+                                    color: mov.isEntry ? '#16a34a' : '#ea580c',
+                                  }}
+                                >
+                                  {mov.isEntry ? '+' : '-'}{qtyFmt.primary}
+                                </span>
+                                {qtyFmt.detail && (
+                                  <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                                    {qtyFmt.detail}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* Saldo */}
                         <td style={{ textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>
-                          {m.balance % 1 === 0 ? m.balance : m.balance.toFixed(2)}
+                          {(() => {
+                            const prod = products.find((p) => p.id === m.product_id);
+                            const balFmt = formatStockWithPacks(m.balance, m.base_unit, prod?.presentations);
+                            return balFmt.detail ? (
+                              <div>
+                                <div>{balFmt.primary}</div>
+                                <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500 }}>{balFmt.detail}</div>
+                              </div>
+                            ) : (
+                              m.balance % 1 === 0 ? m.balance : m.balance.toFixed(2)
+                            );
+                          })()}
                         </td>
 
                         {/* Lote */}
@@ -1054,10 +1130,22 @@ export const InventoryView: React.FC = () => {
 
                         {/* Stock */}
                         <td style={{ textAlign: 'right' }}>
-                          <span style={{ fontSize: '1.15rem', fontWeight: 800, color: '#0f172a' }}>
-                            {b.quantity % 1 === 0 ? b.quantity : b.quantity.toFixed(2)}
-                          </span>{' '}
-                          <span style={{ color: '#64748b', fontSize: '0.88rem' }}>{b.base_unit}s</span>
+                          {(() => {
+                            const prod = products.find((p) => p.id === b.product_id);
+                            const batchFmt = formatStockWithPacks(b.quantity, b.base_unit || prod?.base_unit || 'unidad', prod?.presentations);
+                            return (
+                              <div>
+                                <span style={{ fontSize: '1.08rem', fontWeight: 800, color: '#0f172a' }}>
+                                  {batchFmt.primary}
+                                </span>
+                                {batchFmt.detail && (
+                                  <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>
+                                    {batchFmt.detail}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* Estado */}
@@ -1161,13 +1249,82 @@ export const InventoryView: React.FC = () => {
                 required
               >
                 <option value="">Seleccione el producto a ajustar...</option>
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.internal_code}) &bull; Unidad: {p.base_unit}
-                  </option>
-                ))}
+                {products.map((p) => {
+                  const mainPack = getMainPack(p.presentations);
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.internal_code}) &bull; {mainPack ? `${mainPack.name} (${p.base_unit}s)` : `Unidad: ${p.base_unit}`}
+                    </option>
+                  );
+                })}
               </select>
+
+              {selectedAdjProduct && (
+                <div style={{ marginTop: '0.5rem', fontSize: '0.88rem', color: '#1d4ed8', fontWeight: 700 }}>
+                  Stock actual:{' '}
+                  {formatStockWithPacks(
+                    selectedAdjProduct.current_stock ?? 0,
+                    selectedAdjProduct.base_unit,
+                    selectedAdjProduct.presentations
+                  ).primary}{' '}
+                  {formatStockWithPacks(
+                    selectedAdjProduct.current_stock ?? 0,
+                    selectedAdjProduct.base_unit,
+                    selectedAdjProduct.presentations
+                  ).detail || ''}
+                </div>
+              )}
             </div>
+
+            {/* Selector de Envase entero vs Unidad suelta cuando aplica */}
+            {selectedAdjProduct && selectedAdjPack && (
+              <div className="inv-form-group">
+                <label className="inv-form-label">¿Cómo deseas contar el ajuste?</label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                  <button
+                    type="button"
+                    onClick={() => setAdjUnitMode('pack')}
+                    style={{
+                      padding: '0.7rem 0.9rem',
+                      borderRadius: '10px',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      border: adjUnitMode === 'pack' ? '2px solid #2563eb' : '1.5px solid #cbd5e1',
+                      background: adjUnitMode === 'pack' ? '#eff6ff' : '#ffffff',
+                      color: '#0f172a',
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: '0.94rem', color: adjUnitMode === 'pack' ? '#1d4ed8' : '#0f172a' }}>
+                      Por envase ({selectedAdjPack.name})
+                    </div>
+                    <div style={{ fontSize: '0.8rem', color: '#475569' }}>
+                      Cada uno trae {selectedAdjPack.quantity_in_base_units} {selectedAdjProduct.base_unit}s
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAdjUnitMode('loose')}
+                    style={{
+                      padding: '0.7rem 0.9rem',
+                      borderRadius: '10px',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      border: adjUnitMode === 'loose' ? '2px solid #2563eb' : '1.5px solid #cbd5e1',
+                      background: adjUnitMode === 'loose' ? '#eff6ff' : '#ffffff',
+                      color: '#0f172a',
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: '0.94rem', color: adjUnitMode === 'loose' ? '#1d4ed8' : '#0f172a' }}>
+                      Por unidad suelta ({selectedAdjProduct.base_unit})
+                    </div>
+                    <div style={{ fontSize: '0.8rem', color: '#475569' }}>
+                      Unidades individuales sueltas
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Lote (si tiene lotes) */}
             {productBatchesForAdj.length > 0 && (
@@ -1179,11 +1336,14 @@ export const InventoryView: React.FC = () => {
                   onChange={(e) => setAdjBatchId(e.target.value)}
                 >
                   <option value="">Sin lote específico / Inventario general</option>
-                  {productBatchesForAdj.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      Lote: {b.batch_number} (Stock: {b.quantity} {b.base_unit}s &bull; Vence: {formatDateFriendly(b.expiration_date)})
-                    </option>
-                  ))}
+                  {productBatchesForAdj.map((b) => {
+                    const batchStock = formatStockWithPacks(b.quantity, b.base_unit || selectedAdjProduct?.base_unit || 'unidad', selectedAdjProduct?.presentations);
+                    return (
+                      <option key={b.id} value={b.id}>
+                        Lote: {b.batch_number} (Stock: {batchStock.primary} {batchStock.detail || ''} &bull; Vence: {formatDateFriendly(b.expiration_date)})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             )}
@@ -1191,7 +1351,9 @@ export const InventoryView: React.FC = () => {
             {/* Cantidad */}
             <div className="inv-form-group">
               <label className="inv-form-label">
-                Cantidad a {adjType === 'adjustment_in' ? 'ingresar' : 'retirar'}{' '}
+                {selectedAdjPack && adjUnitMode === 'pack'
+                  ? `Cantidad de ${selectedAdjPack.name.split(/\s+x\s+/i)[0].trim()}s a ${adjType === 'adjustment_in' ? 'ingresar' : 'retirar'}`
+                  : `Cantidad de ${selectedAdjProduct?.base_unit ? `${selectedAdjProduct.base_unit}s` : 'unidades'} a ${adjType === 'adjustment_in' ? 'ingresar' : 'retirar'}`}{' '}
                 <span style={{ color: '#dc2626' }}>*</span>
               </label>
               <input
@@ -1205,11 +1367,20 @@ export const InventoryView: React.FC = () => {
                 onChange={(e) => setAdjQuantity(e.target.value)}
                 required
               />
+              {selectedAdjPack && adjUnitMode === 'pack' && Number(adjQuantity) > 0 && (
+                <div style={{ fontSize: '0.88rem', color: '#1d4ed8', fontWeight: 700, marginTop: '0.35rem' }}>
+                  = {Math.round(Number(adjQuantity) * Number(selectedAdjPack.quantity_in_base_units) * 100) / 100} {selectedAdjProduct?.base_unit}s en total
+                </div>
+              )}
             </div>
 
             {/* Costo Unitario (Opcional) */}
             <div className="inv-form-group">
-              <label className="inv-form-label">Costo unitario referencial (S/) (Opcional)</label>
+              <label className="inv-form-label">
+                {selectedAdjPack && adjUnitMode === 'pack'
+                  ? `Costo por ${selectedAdjPack.name.split(/\s+x\s+/i)[0].trim()} (S/) (Opcional)`
+                  : 'Costo unitario referencial (S/) (Opcional)'}
+              </label>
               <input
                 type="number"
                 step="0.01"
