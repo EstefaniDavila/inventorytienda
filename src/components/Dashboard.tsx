@@ -9,6 +9,7 @@ import { CompaniesView } from './CompaniesView';
 import { PurchasesView } from './PurchasesView';
 import { InventoryView } from './InventoryView';
 import { PosView } from './PosView';
+import { ExpensesView } from './ExpensesView';
 import {
   LogOut,
   Layers,
@@ -19,10 +20,11 @@ import {
   Tag,
   ShoppingBag,
   Boxes,
-  ShoppingCart
+  ShoppingCart,
+  Wallet
 } from 'lucide-react';
 
-type ActiveTab = 'pos' | 'products' | 'categories' | 'brands' | 'inventory' | 'purchases' | 'companies';
+type ActiveTab = 'pos' | 'products' | 'categories' | 'brands' | 'inventory' | 'purchases' | 'expenses' | 'companies';
 
 export const Dashboard: React.FC = () => {
   const { user, logout } = useAuth();
@@ -111,6 +113,14 @@ export const Dashboard: React.FC = () => {
             <span>Compras</span>
           </button>
           <button
+            onClick={() => setActiveTab('expenses')}
+            className={`nav-tab-btn ${activeTab === 'expenses' ? 'active' : ''}`}
+            id="nav-btn-expenses"
+          >
+            <Wallet size={18} />
+            <span>Gastos</span>
+          </button>
+          <button
             onClick={() => setActiveTab('companies')}
             className={`nav-tab-btn ${activeTab === 'companies' ? 'active' : ''}`}
             id="nav-btn-suppliers"
@@ -142,6 +152,7 @@ export const Dashboard: React.FC = () => {
         {activeTab === 'brands' && <BrandsView />}
         {activeTab === 'inventory' && <InventoryView />}
         {activeTab === 'purchases' && <PurchasesView />}
+        {activeTab === 'expenses' && <ExpensesView />}
         {activeTab === 'companies' && <CompaniesView />}
       </main>
     </div>

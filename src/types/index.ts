@@ -334,3 +334,45 @@ export interface DniLookupResponse {
   message?: string;
 }
 
+export interface Expense {
+  id: number;
+  description: string;
+  category: string;
+  amount: number;
+  expense_date: string;
+  payment_method: 'cash' | 'yape_plin' | 'card' | 'transfer';
+  notes?: string | null;
+  user_name?: string | null;
+  created_at: string;
+}
+
+export interface PurchaseExpense {
+  id: number;
+  description: string;
+  category: string;
+  amount: number;
+  expense_date: string;
+  document_label?: string | null;
+  notes?: string | null;
+  user_name?: string | null;
+  created_at: string;
+}
+
+export interface ExpenseSummary {
+  today_operational: number;
+  today_purchases: number;
+  today_total: number;
+  month_operational: number;
+  month_purchases: number;
+  month_total: number;
+}
+
+export interface CreateExpensePayload {
+  description: string;
+  category: string;
+  amount: number;
+  expense_date: string;
+  payment_method: 'cash' | 'yape_plin' | 'card' | 'transfer';
+  notes?: string;
+}
+

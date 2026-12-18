@@ -344,6 +344,20 @@ export const InventoryView: React.FC = () => {
           icon: <ArrowUpRight size={14} />,
           isEntry: false,
         };
+      case 'sale':
+        return {
+          label: 'Venta en Caja',
+          badgeClass: 'badge-orange',
+          icon: <ArrowUpRight size={14} />,
+          isEntry: false,
+        };
+      case 'sale_cancellation':
+        return {
+          label: 'Anulación de venta',
+          badgeClass: 'badge-green',
+          icon: <ArrowDownLeft size={14} />,
+          isEntry: true,
+        };
       default:
         return {
           label: type,
@@ -800,9 +814,9 @@ export const InventoryView: React.FC = () => {
       {activeTab === 'kardex' && (
         <div className="inv-card">
           <div style={{ marginBottom: '1.25rem' }}>
-            <h2 className="inv-section-title">MOVIMIENTOS DE INVENTARIO</h2>
+            <h2 className="inv-section-title">ENTRADAS Y SALIDAS DE PRODUCTOS</h2>
             <p className="inv-section-desc">
-              Historial detallado de todas las entradas y salidas registradas en el sistema.
+              Historial de mercadería por ventas en Caja, compras confirmadas y ajustes manuales. (Los gastos de dinero se ven en la pestaña Gastos).
             </p>
           </div>
 

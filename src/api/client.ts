@@ -17,6 +17,10 @@ import type {
   Sale,
   CreateSalePayload,
   DniLookupResponse,
+  Expense,
+  PurchaseExpense,
+  ExpenseSummary,
+  CreateExpensePayload,
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
@@ -286,4 +290,24 @@ export const api = {
   // DNI Lookup (Reniec via Rails proxy)
   lookupDni: (dni: string) =>
     request<DniLookupResponse>(`/dni/${encodeURIComponent(dni)}`),
+
+  // Gastos diarios y operativos
+  getExpenses: (params?: { date_from?: string; date_to?: string; category?: string; search?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.date_from) query.append('date_from', params.date_from);
+    if (params?.date_to) query.append('date_to', params.date_to);
+    if (params?.category) query.append('category', params.category);
+    if (params?.search) query.append('search', params.search);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return request<{ expenses: Expense[]; purchases: PurchaseExpense[]; summary: ExpenseSummary }>(`/expenses${qs}`);
+  },
+  createExpense: (expense: CreateExpensePayload) =>
+    request<{ expense: Expense; message: string }>('/expenses', {
+      method: 'POST',
+      body: JSON.stringify({ expense }),
+    }),
+  deleteExpense: (id: number) =>
+    request<{ message: string }>(`/expenses/${id}`, {
+      method: 'DELETE',
+    }),
 };
