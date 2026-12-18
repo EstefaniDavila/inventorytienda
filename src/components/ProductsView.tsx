@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api/client';
 import { formatStockWithPacks } from '../utils/stockFormat';
+import { SearchableSelect } from './SearchableSelect';
 import type { Brand, Category, Product, ProductBarcode, ProductPresentation, BarcodeLookupResult } from '../types';
 import {
   Package,
@@ -144,13 +145,17 @@ export const ProductsView: React.FC = () => {
   const loadInitialData = async () => {
     try {
       const [catsRes, brandsRes] = await Promise.all([
-        api.getCategories(),
-        api.getBrands(),
+        api.getCategories({ active: true }),
+        api.getBrands({ active: true }),
       ]);
-      setCategories(catsRes.categories);
-      setBrands(brandsRes.brands);
+      const activeCats = (catsRes.categories || []).filter((c) => c.active);
+      const activeBrs = (brandsRes.brands || []).filter((b) => b.active);
+      setCategories(activeCats);
+      setBrands(activeBrs);
+      return { activeCats, activeBrs };
     } catch (err: any) {
       console.error('Error loading metadata:', err);
+      return { activeCats: categories, activeBrs: brands };
     }
   };
 
@@ -184,8 +189,16 @@ export const ProductsView: React.FC = () => {
     setEditingProduct(null);
     setName('');
     setInternalCode('');
-    setCategoryId(categories.length > 0 ? String(categories[0].id) : '');
+    const activeCats = categories.filter((c) => c.active);
+    setCategoryId(activeCats.length > 0 ? String(activeCats[0].id) : '');
     setBrandId('');
+    loadInitialData().then(({ activeCats: freshCats }) => {
+      if (freshCats.length > 0) {
+        setCategoryId((prev) =>
+          prev && freshCats.some((c) => String(c.id) === prev) ? prev : String(freshCats[0].id)
+        );
+      }
+    });
     setDescription('');
     setBaseUnit('frasco');
     setPublicPrice('');
@@ -244,6 +257,7 @@ export const ProductsView: React.FC = () => {
   };
 
   const handleOpenEdit = (p: Product) => {
+    loadInitialData();
     setEditingProduct(p);
     setName(p.name);
     setInternalCode(p.internal_code);
@@ -781,7 +795,7 @@ export const ProductsView: React.FC = () => {
             onChange={(e) => setSelectedCategory(e.target.value)}
           >
             <option value="">Todas las Categorías</option>
-            {categories.map((c) => (
+            {categories.filter((c) => c.active).map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>
@@ -794,7 +808,7 @@ export const ProductsView: React.FC = () => {
             onChange={(e) => setSelectedBrand(e.target.value)}
           >
             <option value="">Todas las Marcas</option>
-            {brands.map((b) => (
+            {brands.filter((b) => b.active).map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
               </option>
@@ -1254,37 +1268,31 @@ export const ProductsView: React.FC = () => {
                     <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
                       Categoría *
                     </label>
-                    <select
-                      required
-                      className="inv-form-select"
+                    <SearchableSelect
                       value={categoryId}
-                      onChange={(e) => setCategoryId(e.target.value)}
-                    >
-                      <option value="">Selecciona Categoría</option>
-                      {categories.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setCategoryId}
+                      options={categories
+                        .filter((c) => c.active)
+                        .map((c) => ({ value: String(c.id), label: c.name }))}
+                      placeholder="Selecciona Categoría"
+                      searchPlaceholder="Buscar categoría..."
+                    />
                   </div>
 
                   <div className="form-group">
                     <label style={{ fontSize: '0.95rem', fontWeight: 600, color: '#0f172a' }}>
                       Marca
                     </label>
-                    <select
-                      className="inv-form-select"
+                    <SearchableSelect
                       value={brandId}
-                      onChange={(e) => setBrandId(e.target.value)}
-                    >
-                      <option value="">Sin Marca (Genérico)</option>
-                      {brands.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setBrandId}
+                      options={brands
+                        .filter((b) => b.active)
+                        .map((b) => ({ value: String(b.id), label: b.name }))}
+                      emptyOptionLabel="Sin Marca (Genérico)"
+                      placeholder="Sin Marca (Genérico)"
+                      searchPlaceholder="Buscar marca..."
+                    />
                   </div>
                 </div>
 
