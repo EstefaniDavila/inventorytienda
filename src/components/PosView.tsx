@@ -5,6 +5,7 @@ import { formatStockWithPacks } from '../utils/stockFormat';
 import { useDebounce } from '../hooks/useDebounce';
 import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
 import { PaginationControls } from './PaginationControls';
+import { resolvePaginatedData } from '../utils/pagination';
 import type { Product, ProductPresentation, CashShift, Sale, CreateSalePayload, SalePayment } from '../types';
 import {
   Search,
@@ -129,8 +130,12 @@ export const PosView: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const salesHistory = salesHistoryRes?.sales ?? [];
-  const salesPagination = salesHistoryRes?.pagination;
+  const { items: salesHistory, pagination: salesPagination } = resolvePaginatedData(
+    salesHistoryRes?.sales ?? [],
+    salesHistoryRes?.pagination,
+    historyPage,
+    10
+  );
 
   const invalidateSalesAndStock = () => {
     queryClient.invalidateQueries({ queryKey: ['products'] });

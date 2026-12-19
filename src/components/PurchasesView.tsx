@@ -4,6 +4,7 @@ import { api } from '../api/client';
 import { useDebounce } from '../hooks/useDebounce';
 import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
 import { PaginationControls } from './PaginationControls';
+import { resolvePaginatedData } from '../utils/pagination';
 import type { Product, ProductPresentation, Purchase } from '../types';
 import {
   Plus,
@@ -107,8 +108,12 @@ export const PurchasesView: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const purchases = purchasesRes?.purchases ?? [];
-  const pagination = purchasesRes?.pagination;
+  const { items: purchases, pagination } = resolvePaginatedData(
+    purchasesRes?.purchases ?? [],
+    purchasesRes?.pagination,
+    page,
+    10
+  );
   const error = queryError ? (queryError as Error).message : null;
 
   const invalidatePurchases = () => {

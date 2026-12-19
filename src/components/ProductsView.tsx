@@ -6,6 +6,7 @@ import { SearchableSelect } from './SearchableSelect';
 import { useDebounce } from '../hooks/useDebounce';
 import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
 import { PaginationControls } from './PaginationControls';
+import { resolvePaginatedData } from '../utils/pagination';
 import type { Product, ProductBarcode, ProductPresentation, BarcodeLookupResult } from '../types';
 import {
   Package,
@@ -193,8 +194,12 @@ export const ProductsView: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const products = productsRes?.products ?? [];
-  const pagination = productsRes?.pagination;
+  const { items: products, pagination } = resolvePaginatedData(
+    productsRes?.products ?? [],
+    productsRes?.pagination,
+    page,
+    10
+  );
   const error = queryError ? (queryError as Error).message : null;
 
   const loadInitialData = async () => {

@@ -5,6 +5,7 @@ import type { Category } from '../types';
 import { useDebounce } from '../hooks/useDebounce';
 import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
 import { PaginationControls } from './PaginationControls';
+import { resolvePaginatedData } from '../utils/pagination';
 import {
   Plus,
   Search,
@@ -48,8 +49,12 @@ export const CategoriesView: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const categories = data?.categories ?? [];
-  const pagination = data?.pagination;
+  const { items: categories, pagination } = resolvePaginatedData(
+    data?.categories ?? [],
+    data?.pagination,
+    page,
+    10
+  );
   const error = queryError ? (queryError as Error).message : null;
 
   const invalidateCategories = () => {

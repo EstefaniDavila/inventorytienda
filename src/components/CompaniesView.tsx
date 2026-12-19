@@ -5,6 +5,7 @@ import type { Company } from '../types';
 import { useDebounce } from '../hooks/useDebounce';
 import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
 import { PaginationControls } from './PaginationControls';
+import { resolvePaginatedData } from '../utils/pagination';
 import {
   Plus,
   Search,
@@ -57,8 +58,12 @@ export const CompaniesView: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const companies = data?.companies ?? [];
-  const pagination = data?.pagination;
+  const { items: companies, pagination } = resolvePaginatedData(
+    data?.companies ?? [],
+    data?.pagination,
+    page,
+    10
+  );
   const error = queryError ? (queryError as Error).message : null;
 
   const invalidateCompanies = () => {

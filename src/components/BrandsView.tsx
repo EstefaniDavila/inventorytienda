@@ -5,6 +5,7 @@ import type { Brand } from '../types';
 import { useDebounce } from '../hooks/useDebounce';
 import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
 import { PaginationControls } from './PaginationControls';
+import { resolvePaginatedData } from '../utils/pagination';
 import {
   Plus,
   Search,
@@ -48,8 +49,12 @@ export const BrandsView: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const brands = data?.brands ?? [];
-  const pagination = data?.pagination;
+  const { items: brands, pagination } = resolvePaginatedData(
+    data?.brands ?? [],
+    data?.pagination,
+    page,
+    10
+  );
   const error = queryError ? (queryError as Error).message : null;
 
   const invalidateBrands = () => {

@@ -5,7 +5,8 @@ import { downloadExpensesPdf } from '../utils/pdfReport';
 import { useDebounce } from '../hooks/useDebounce';
 import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
 import { PaginationControls } from './PaginationControls';
-import type { ExpenseSummary, UnifiedExpenseItem } from '../types';
+import { resolvePaginatedData } from '../utils/pagination';
+import type { ExpenseSummary } from '../types';
 import {
   Wallet,
   Plus,
@@ -156,7 +157,72 @@ export const ExpensesView: React.FC = () => {
     month_purchases: 0,
     month_total: 0,
   };
-  const pagination = expensesRes?.pagination;
+  const allExpenseRows = useMemo(() => {
+    if (expensesRes?.items) {
+      return expensesRes.items.map((item) => ({
+        uid: `${item.kind === 'purchase' ? 'pur' : 'exp'}-${item.id}`,
+        id: item.id,
+        kind: item.kind,
+        date: item.expense_date,
+        createdAt: item.created_at,
+        description: item.description,
+        category: item.category,
+        paymentOrDoc:
+          item.kind === 'purchase'
+            ? item.document_label || 'Compra confirmada'
+            : PAYMENT_LABELS[item.payment_method || 'cash'] || item.payment_method || 'Efectivo',
+        amount: item.amount,
+        notes: item.notes,
+        userName: item.user_name,
+      }));
+    }
+
+    const opRows =
+      typeFilter === 'purchases'
+        ? []
+        : (expensesRes?.expenses ?? []).map((e) => ({
+            uid: `exp-${e.id}`,
+            id: e.id,
+            kind: 'operational' as const,
+            date: e.expense_date,
+            createdAt: e.created_at,
+            description: e.description,
+            category: e.category,
+            paymentOrDoc: PAYMENT_LABELS[e.payment_method] || e.payment_method,
+            amount: e.amount,
+            notes: e.notes,
+            userName: e.user_name,
+          }));
+
+    const purRows =
+      typeFilter === 'operational'
+        ? []
+        : (expensesRes?.purchases ?? []).map((p) => ({
+            uid: `pur-${p.id}`,
+            id: p.id,
+            kind: 'purchase' as const,
+            date: p.expense_date,
+            createdAt: p.created_at,
+            description: p.description,
+            category: p.category,
+            paymentOrDoc: p.document_label || 'Compra confirmada',
+            amount: p.amount,
+            notes: p.notes,
+            userName: p.user_name,
+          }));
+
+    return [...opRows, ...purRows].sort((a, b) => {
+      const dc = (b.date || '').localeCompare(a.date || '');
+      return dc !== 0 ? dc : (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+  }, [expensesRes?.items, expensesRes?.expenses, expensesRes?.purchases, typeFilter]);
+
+  const { items: combinedRows, pagination } = resolvePaginatedData(
+    allExpenseRows,
+    expensesRes?.pagination,
+    page,
+    10
+  );
   const error = actionError || (queryError ? (queryError as Error).message : null);
 
   const invalidateExpenses = () => {
@@ -206,26 +272,6 @@ export const ExpensesView: React.FC = () => {
       setDateTo(bounds.to);
     }
   };
-
-  const combinedRows = useMemo(() => {
-    const items: UnifiedExpenseItem[] = expensesRes?.items ?? [];
-    return items.map((item) => ({
-      uid: `${item.kind === 'purchase' ? 'pur' : 'exp'}-${item.id}`,
-      id: item.id,
-      kind: item.kind,
-      date: item.expense_date,
-      createdAt: item.created_at,
-      description: item.description,
-      category: item.category,
-      paymentOrDoc:
-        item.kind === 'purchase'
-          ? item.document_label || 'Compra confirmada'
-          : PAYMENT_LABELS[item.payment_method || 'cash'] || item.payment_method || 'Efectivo',
-      amount: item.amount,
-      notes: item.notes,
-      userName: item.user_name,
-    }));
-  }, [expensesRes?.items]);
 
   const filteredOperationalTotal = summary.filtered_operational ?? 0;
   const filteredPurchasesTotal = summary.filtered_purchases ?? 0;

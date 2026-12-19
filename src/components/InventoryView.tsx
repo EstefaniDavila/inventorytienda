@@ -5,6 +5,7 @@ import { formatStockWithPacks } from '../utils/stockFormat';
 import { useDebounce } from '../hooks/useDebounce';
 import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
 import { PaginationControls } from './PaginationControls';
+import { resolvePaginatedData } from '../utils/pagination';
 import type { ProductBatch, InventoryItem, InventoryMovement } from '../types';
 import {
   Boxes,
@@ -143,8 +144,12 @@ export const InventoryView: React.FC = () => {
       }),
     placeholderData: keepPreviousData,
   });
-  const inventory = stockRes?.inventory ?? [];
-  const stockPagination = stockRes?.pagination;
+  const { items: inventory, pagination: stockPagination } = resolvePaginatedData(
+    stockRes?.inventory ?? [],
+    stockRes?.pagination,
+    stockPage,
+    10
+  );
 
   // TAB 2: Kardex Query (10 por página + caché)
   const {
@@ -178,8 +183,12 @@ export const InventoryView: React.FC = () => {
     enabled: activeTab === 'kardex',
     placeholderData: keepPreviousData,
   });
-  const movements = kardexRes?.movements ?? [];
-  const kardexPagination = kardexRes?.pagination;
+  const { items: movements, pagination: kardexPagination } = resolvePaginatedData(
+    kardexRes?.movements ?? [],
+    kardexRes?.pagination,
+    kardexPage,
+    10
+  );
 
   // TAB 3: Batches Query (10 por página + caché)
   const {
@@ -215,8 +224,12 @@ export const InventoryView: React.FC = () => {
     enabled: activeTab === 'batches',
     placeholderData: keepPreviousData,
   });
-  const batches = batchesRes?.batches ?? [];
-  const batchesPagination = batchesRes?.pagination;
+  const { items: batches, pagination: batchesPagination } = resolvePaginatedData(
+    batchesRes?.batches ?? [],
+    batchesRes?.pagination,
+    batchesPage,
+    10
+  );
 
   const activeError =
     activeTab === 'stock'
