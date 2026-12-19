@@ -1,7 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { downloadExpensesPdf } from '../utils/pdfReport';
-import type { Expense, PurchaseExpense, ExpenseSummary } from '../types';
+import { useDebounce } from '../hooks/useDebounce';
+import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
+import { PaginationControls } from './PaginationControls';
+import type { ExpenseSummary, UnifiedExpenseItem } from '../types';
 import {
   Wallet,
   Plus,
@@ -87,16 +91,7 @@ function formatDateFriendly(dateStr?: string | null): string {
 }
 
 export const ExpensesView: React.FC = () => {
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [purchases, setPurchases] = useState<PurchaseExpense[]>([]);
-  const [summary, setSummary] = useState<ExpenseSummary>({
-    today_operational: 0,
-    today_purchases: 0,
-    today_total: 0,
-    month_operational: 0,
-    month_purchases: 0,
-    month_total: 0,
-  });
+  const queryClient = useQueryClient();
 
   // Filtros
   const [periodPreset, setPeriodPreset] = useState<'today' | 'yesterday' | 'day' | 'month' | 'all'>('month');
@@ -107,9 +102,11 @@ export const ExpensesView: React.FC = () => {
   const [dateTo, setDateTo] = useState(initialBounds.to);
   const [typeFilter, setTypeFilter] = useState<'all' | 'operational' | 'purchases'>('all');
   const [search, setSearch] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const debouncedSearch = useDebounce(search, 300);
+  const [page, setPage] = useState(1);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   // Modal de nuevo gasto operativo
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -122,31 +119,53 @@ export const ExpensesView: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const fetchExpenses = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const res = await api.getExpenses({
+  const {
+    data: expensesRes,
+    isLoading,
+    isFetching,
+    error: queryError,
+    refetch: refetchExpenses,
+  } = useQuery({
+    queryKey: [
+      'expenses',
+      {
+        page,
+        date_from: dateFrom,
+        date_to: dateTo,
+        type_filter: typeFilter,
+        search: debouncedSearch,
+      },
+    ],
+    queryFn: () =>
+      api.getExpenses({
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
-        search: search.trim() || undefined,
-      });
-      setExpenses(res.expenses);
-      setPurchases(res.purchases);
-      setSummary(res.summary);
-    } catch (err: any) {
-      setError(err.message || 'Error al cargar gastos');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+        search: debouncedSearch.trim() || undefined,
+        type_filter: typeFilter,
+        page,
+        per_page: 10,
+      }),
+    placeholderData: keepPreviousData,
+  });
 
-  useEffect(() => {
-    fetchExpenses();
-  }, [dateFrom, dateTo, search]);
+  const summary: ExpenseSummary = expensesRes?.summary ?? {
+    today_operational: 0,
+    today_purchases: 0,
+    today_total: 0,
+    month_operational: 0,
+    month_purchases: 0,
+    month_total: 0,
+  };
+  const pagination = expensesRes?.pagination;
+  const error = actionError || (queryError ? (queryError as Error).message : null);
+
+  const invalidateExpenses = () => {
+    queryClient.invalidateQueries({ queryKey: ['expenses'] });
+  };
 
   const applyPreset = (preset: 'today' | 'yesterday' | 'month' | 'all') => {
     setPeriodPreset(preset);
+    setPage(1);
     if (preset === 'today') {
       const t = getTodayIso();
       setSelectedDay(t);
@@ -169,6 +188,7 @@ export const ExpensesView: React.FC = () => {
 
   const handleSelectSpecificDay = (day: string) => {
     setSelectedDay(day);
+    setPage(1);
     if (day) {
       setPeriodPreset('day');
       setDateFrom(day);
@@ -178,6 +198,7 @@ export const ExpensesView: React.FC = () => {
 
   const handleSelectMonth = (ym: string) => {
     setSelectedMonth(ym);
+    setPage(1);
     if (ym) {
       setPeriodPreset('month');
       const bounds = getMonthBounds(ym);
@@ -187,112 +208,119 @@ export const ExpensesView: React.FC = () => {
   };
 
   const combinedRows = useMemo(() => {
-    const opRows =
-      typeFilter === 'purchases'
-        ? []
-        : expenses.map((e) => ({
-            uid: `exp-${e.id}`,
-            id: e.id,
-            kind: 'operational' as const,
-            date: e.expense_date,
-            createdAt: e.created_at,
-            description: e.description,
-            category: e.category,
-            paymentOrDoc: PAYMENT_LABELS[e.payment_method] || e.payment_method,
-            amount: e.amount,
-            notes: e.notes,
-            userName: e.user_name,
-          }));
+    const items: UnifiedExpenseItem[] = expensesRes?.items ?? [];
+    return items.map((item) => ({
+      uid: `${item.kind === 'purchase' ? 'pur' : 'exp'}-${item.id}`,
+      id: item.id,
+      kind: item.kind,
+      date: item.expense_date,
+      createdAt: item.created_at,
+      description: item.description,
+      category: item.category,
+      paymentOrDoc:
+        item.kind === 'purchase'
+          ? item.document_label || 'Compra confirmada'
+          : PAYMENT_LABELS[item.payment_method || 'cash'] || item.payment_method || 'Efectivo',
+      amount: item.amount,
+      notes: item.notes,
+      userName: item.user_name,
+    }));
+  }, [expensesRes?.items]);
 
-    const purRows =
-      typeFilter === 'operational'
-        ? []
-        : purchases.map((p) => ({
-            uid: `pur-${p.id}`,
-            id: p.id,
-            kind: 'purchase' as const,
-            date: p.expense_date,
-            createdAt: p.created_at,
-            description: p.description,
-            category: p.category,
-            paymentOrDoc: p.document_label || 'Compra confirmada',
-            amount: p.amount,
-            notes: p.notes,
-            userName: p.user_name,
-          }));
+  const filteredOperationalTotal = summary.filtered_operational ?? 0;
+  const filteredPurchasesTotal = summary.filtered_purchases ?? 0;
+  const filteredTotal = summary.filtered_total ?? filteredOperationalTotal + filteredPurchasesTotal;
 
-    return [...opRows, ...purRows].sort((a, b) => {
-      const dateCmp = (b.date || '').localeCompare(a.date || '');
-      if (dateCmp !== 0) return dateCmp;
-      return (b.createdAt || '').localeCompare(a.createdAt || '');
-    });
-  }, [expenses, purchases, typeFilter]);
-
-  const filteredOperationalTotal = useMemo(
-    () => combinedRows.filter((r) => r.kind === 'operational').reduce((s, r) => s + (Number(r.amount) || 0), 0),
-    [combinedRows]
-  );
-
-  const filteredPurchasesTotal = useMemo(
-    () => combinedRows.filter((r) => r.kind === 'purchase').reduce((s, r) => s + (Number(r.amount) || 0), 0),
-    [combinedRows]
-  );
-
-  const filteredTotal = filteredOperationalTotal + filteredPurchasesTotal;
-
-  // Resumen agrupado por categoría y por día para el periodo filtrado
+  // Resumen agrupado por categoría y por día para el periodo filtrado (calculado directo en servidor)
   const categoryBreakdown = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const r of combinedRows) {
-      map.set(r.category, (map.get(r.category) || 0) + (Number(r.amount) || 0));
-    }
-    return Array.from(map.entries())
-      .map(([cat, total]) => ({ category: cat, total }))
+    const totals = expensesRes?.category_totals ?? {};
+    return Object.entries(totals)
+      .map(([cat, total]) => ({ category: cat, total: Number(total) || 0 }))
       .sort((a, b) => b.total - a.total);
-  }, [combinedRows]);
+  }, [expensesRes?.category_totals]);
 
-  const dailyBreakdown = useMemo(() => {
-    const map = new Map<string, { date: string; operational: number; purchases: number; total: number }>();
-    for (const r of combinedRows) {
-      const cur = map.get(r.date) || { date: r.date, operational: 0, purchases: 0, total: 0 };
-      const amt = Number(r.amount) || 0;
-      if (r.kind === 'operational') cur.operational += amt;
-      else cur.purchases += amt;
-      cur.total += amt;
-      map.set(r.date, cur);
+  const dailyBreakdown = expensesRes?.daily_totals ?? [];
+
+  const handleDownloadPdf = async () => {
+    setIsExportingPdf(true);
+    setActionError(null);
+    try {
+      const fullRes = await api.getExpenses({
+        date_from: dateFrom || undefined,
+        date_to: dateTo || undefined,
+        search: debouncedSearch.trim() || undefined,
+        type_filter: typeFilter,
+      });
+
+      const opPdfRows =
+        typeFilter === 'purchases'
+          ? []
+          : (fullRes.expenses ?? []).map((e) => ({
+              date: e.expense_date,
+              createdAt: e.created_at,
+              description: e.description,
+              category: e.category,
+              paymentOrDoc: PAYMENT_LABELS[e.payment_method] || e.payment_method,
+              amount: Number(e.amount) || 0,
+            }));
+
+      const purPdfRows =
+        typeFilter === 'operational'
+          ? []
+          : (fullRes.purchases ?? []).map((p) => ({
+              date: p.expense_date,
+              createdAt: p.created_at,
+              description: p.description,
+              category: p.category,
+              paymentOrDoc: p.document_label || 'Compra confirmada',
+              amount: Number(p.amount) || 0,
+            }));
+
+      const allPdfRows = [...opPdfRows, ...purPdfRows].sort((a, b) => {
+        const dc = (b.date || '').localeCompare(a.date || '');
+        return dc !== 0 ? dc : (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
+
+      let periodLabel = 'Todos los registros';
+      let fileSuffix = 'todos';
+      if (dateFrom && dateTo && dateFrom === dateTo) {
+        periodLabel = `Dia ${formatDateFriendly(dateFrom)}`;
+        fileSuffix = dateFrom;
+      } else if (periodPreset === 'month' && selectedMonth) {
+        periodLabel = `Mes ${selectedMonth}`;
+        fileSuffix = `mes-${selectedMonth}`;
+      } else if (dateFrom || dateTo) {
+        periodLabel = `Del ${formatDateFriendly(dateFrom)} al ${formatDateFriendly(dateTo)}`;
+        fileSuffix = `${dateFrom || 'inicio'}_${dateTo || 'hoy'}`;
+      }
+
+      const fullOpTotal = fullRes.summary.filtered_operational ?? opPdfRows.reduce((s, r) => s + r.amount, 0);
+      const fullPurTotal = fullRes.summary.filtered_purchases ?? purPdfRows.reduce((s, r) => s + r.amount, 0);
+      const fullGrandTotal = fullRes.summary.filtered_total ?? fullOpTotal + fullPurTotal;
+      const fullCats = Object.entries(fullRes.category_totals ?? {})
+        .map(([cat, total]) => ({ category: cat, total: Number(total) || 0 }))
+        .sort((a, b) => b.total - a.total);
+
+      downloadExpensesPdf({
+        periodLabel,
+        fileName: `gastos-dayan-${fileSuffix}.pdf`,
+        operationalTotal: fullOpTotal,
+        purchasesTotal: fullPurTotal,
+        grandTotal: fullGrandTotal,
+        categoryTotals: fullCats,
+        rows: allPdfRows.map((r) => ({
+          dateLabel: formatDateFriendly(r.date),
+          description: r.description,
+          category: r.category,
+          paymentOrDoc: r.paymentOrDoc,
+          amount: r.amount,
+        })),
+      });
+    } catch (err: any) {
+      setActionError(err.message || 'No se pudo generar el PDF');
+    } finally {
+      setIsExportingPdf(false);
     }
-    return Array.from(map.values()).sort((a, b) => b.date.localeCompare(a.date));
-  }, [combinedRows]);
-
-  const handleDownloadPdf = () => {
-    let periodLabel = 'Todos los registros';
-    let fileSuffix = 'todos';
-    if (dateFrom && dateTo && dateFrom === dateTo) {
-      periodLabel = `Dia ${formatDateFriendly(dateFrom)}`;
-      fileSuffix = dateFrom;
-    } else if (periodPreset === 'month' && selectedMonth) {
-      periodLabel = `Mes ${selectedMonth}`;
-      fileSuffix = `mes-${selectedMonth}`;
-    } else if (dateFrom || dateTo) {
-      periodLabel = `Del ${formatDateFriendly(dateFrom)} al ${formatDateFriendly(dateTo)}`;
-      fileSuffix = `${dateFrom || 'inicio'}_${dateTo || 'hoy'}`;
-    }
-
-    downloadExpensesPdf({
-      periodLabel,
-      fileName: `gastos-dayan-${fileSuffix}.pdf`,
-      operationalTotal: filteredOperationalTotal,
-      purchasesTotal: filteredPurchasesTotal,
-      grandTotal: filteredTotal,
-      categoryTotals: categoryBreakdown,
-      rows: combinedRows.map((r) => ({
-        dateLabel: formatDateFriendly(r.date),
-        description: r.description,
-        category: r.category,
-        paymentOrDoc: r.paymentOrDoc,
-        amount: Number(r.amount) || 0,
-      })),
-    });
   };
 
   const handleOpenModal = () => {
@@ -332,7 +360,7 @@ export const ExpensesView: React.FC = () => {
       setIsModalOpen(false);
       setSuccessMsg(`✓ Gasto "${description.trim()}" por S/ ${parsedAmount.toFixed(2)} registrado.`);
       setTimeout(() => setSuccessMsg(null), 4000);
-      fetchExpenses();
+      invalidateExpenses();
     } catch (err: any) {
       setFormError(err.message || 'No se pudo guardar el gasto');
     } finally {
@@ -346,9 +374,9 @@ export const ExpensesView: React.FC = () => {
       await api.deleteExpense(id);
       setSuccessMsg(`Gasto "${desc}" eliminado.`);
       setTimeout(() => setSuccessMsg(null), 3500);
-      fetchExpenses();
+      invalidateExpenses();
     } catch (err: any) {
-      setError(err.message || 'No se pudo eliminar el gasto');
+      setActionError(err.message || 'No se pudo eliminar el gasto');
     }
   };
 
@@ -367,14 +395,15 @@ export const ExpensesView: React.FC = () => {
           <button
             type="button"
             onClick={handleDownloadPdf}
+            disabled={isExportingPdf}
             className="btn-lg-secondary"
             title="Descargar reporte en PDF del periodo seleccionado"
           >
             <FileDown size={18} />
-            <span>Descargar PDF</span>
+            <span>{isExportingPdf ? 'Generando PDF...' : 'Descargar PDF'}</span>
           </button>
-          <button type="button" onClick={fetchExpenses} className="btn-lg-secondary" title="Actualizar">
-            <RefreshCw size={18} className={isLoading ? 'animate-spin' : ''} />
+          <button type="button" onClick={() => refetchExpenses()} className="btn-lg-secondary" title="Actualizar">
+            <RefreshCw size={18} className={isFetching ? 'animate-spin' : ''} />
             <span>Actualizar</span>
           </button>
           <button type="button" onClick={handleOpenModal} className="btn-lg-primary">
@@ -518,14 +547,20 @@ export const ExpensesView: React.FC = () => {
               type="text"
               placeholder="Buscar gasto, proveedor o nota..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
             />
           </div>
 
           <select
             className="inv-select"
             value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value as any)}
+            onChange={(e) => {
+              setTypeFilter(e.target.value as any);
+              setPage(1);
+            }}
           >
             <option value="all">Todos los gastos y compras</option>
             <option value="operational">Solo gastos operativos</option>
@@ -543,6 +578,7 @@ export const ExpensesView: React.FC = () => {
               onChange={(e) => {
                 setPeriodPreset('all');
                 setDateFrom(e.target.value);
+                setPage(1);
               }}
             />
           </div>
@@ -557,6 +593,7 @@ export const ExpensesView: React.FC = () => {
               onChange={(e) => {
                 setPeriodPreset('all');
                 setDateTo(e.target.value);
+                setPage(1);
               }}
             />
           </div>
@@ -564,7 +601,7 @@ export const ExpensesView: React.FC = () => {
       </div>
 
       {/* Resumen por categoría y resumen diario del periodo */}
-      {combinedRows.length > 0 && (
+      {(categoryBreakdown.length > 0 || dailyBreakdown.length > 0) && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem', marginBottom: '1.25rem' }}>
           <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '14px', padding: '1rem 1.25rem' }}>
             <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0f172a', marginBottom: '0.65rem' }}>
@@ -604,87 +641,116 @@ export const ExpensesView: React.FC = () => {
         </div>
       )}
 
-      {/* Tabla historial */}
-      <div className="inv-table-wrap" style={{ background: '#ffffff' }}>
-        <table className="inv-table">
-          <thead>
-            <tr>
-              <th>Fecha</th>
-              <th>Concepto / Detalle</th>
-              <th>Categoría</th>
-              <th>Pago / Documento</th>
-              <th style={{ textAlign: 'right' }}>Monto</th>
-              <th>Registrado por</th>
-              <th style={{ textAlign: 'right' }}>Acción</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              <tr>
-                <td colSpan={7} style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
-                  Cargando historial de gastos...
-                </td>
-              </tr>
-            ) : combinedRows.length === 0 ? (
-              <tr>
-                <td colSpan={7} style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
-                  No hay gastos ni compras registradas en este rango de fechas.
-                </td>
-              </tr>
-            ) : (
-              combinedRows.map((row) => (
-                <tr key={row.uid}>
-                  <td style={{ whiteSpace: 'nowrap', fontWeight: 600, color: '#334155' }}>
-                    {formatDateFriendly(row.date)}
-                  </td>
-                  <td>
+      {/* Tabla historial con TanStack Table + Paginación 10 en 10 */}
+      <div style={{ background: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+        <DataTable
+          data={combinedRows}
+          columns={useMemo<ColumnDef<(typeof combinedRows)[number], any>[]>(
+            () => [
+              {
+                accessorKey: 'date',
+                header: 'Fecha',
+                cell: ({ row }) => (
+                  <span style={{ whiteSpace: 'nowrap', fontWeight: 600, color: '#334155' }}>
+                    {formatDateFriendly(row.original.date)}
+                  </span>
+                ),
+              },
+              {
+                accessorKey: 'description',
+                header: 'Concepto / Detalle',
+                cell: ({ row }) => (
+                  <div>
                     <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '1rem' }}>
-                      {row.description}
+                      {row.original.description}
                     </div>
-                    {row.notes && (
+                    {row.original.notes && (
                       <div style={{ fontSize: '0.84rem', color: '#64748b', marginTop: '2px' }}>
-                        {row.notes}
+                        {row.original.notes}
                       </div>
                     )}
-                  </td>
-                  <td>
-                    <span
-                      className={`badge-status ${
-                        row.kind === 'purchase' ? 'badge-yellow' : 'badge-orange'
-                      }`}
-                    >
-                      {row.category}
-                    </span>
-                  </td>
-                  <td style={{ color: '#475569', fontWeight: 600 }}>
-                    {row.paymentOrDoc}
-                  </td>
-                  <td style={{ textAlign: 'right', fontWeight: 800, fontSize: '1.08rem', color: '#b91c1c' }}>
-                    S/ {Number(row.amount).toFixed(2)}
-                  </td>
-                  <td style={{ color: '#64748b', fontSize: '0.9rem' }}>
-                    {row.userName || 'Administrador'}
-                  </td>
-                  <td style={{ textAlign: 'right' }}>
-                    {row.kind === 'operational' ? (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteExpense(row.id, row.description)}
-                        className="btn-tbl-deact"
-                        title="Eliminar gasto"
-                      >
-                        <Trash2 size={14} />
-                        <span>Eliminar</span>
-                      </button>
-                    ) : (
-                      <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Automático (Compras)</span>
-                    )}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+                  </div>
+                ),
+              },
+              {
+                accessorKey: 'category',
+                header: 'Categoría',
+                cell: ({ row }) => (
+                  <span
+                    className={`badge-status ${
+                      row.original.kind === 'purchase' ? 'badge-yellow' : 'badge-orange'
+                    }`}
+                  >
+                    {row.original.category}
+                  </span>
+                ),
+              },
+              {
+                accessorKey: 'paymentOrDoc',
+                header: 'Pago / Documento',
+                cell: ({ row }) => (
+                  <span style={{ color: '#475569', fontWeight: 600 }}>
+                    {row.original.paymentOrDoc}
+                  </span>
+                ),
+              },
+              {
+                accessorKey: 'amount',
+                header: () => <div style={{ textAlign: 'right' }}>Monto</div>,
+                cell: ({ row }) => (
+                  <div style={{ textAlign: 'right', fontWeight: 800, fontSize: '1.08rem', color: '#b91c1c' }}>
+                    S/ {Number(row.original.amount).toFixed(2)}
+                  </div>
+                ),
+              },
+              {
+                accessorKey: 'userName',
+                header: 'Registrado por',
+                cell: ({ row }) => (
+                  <span style={{ color: '#64748b', fontSize: '0.9rem' }}>
+                    {row.original.userName || 'Administrador'}
+                  </span>
+                ),
+              },
+              {
+                id: 'actions',
+                header: () => <div style={{ textAlign: 'right' }}>Acción</div>,
+                cell: ({ row }) => {
+                  const r = row.original;
+                  return (
+                    <div style={{ textAlign: 'right' }}>
+                      {r.kind === 'operational' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteExpense(r.id, r.description)}
+                          className="btn-tbl-deact"
+                          title="Eliminar gasto"
+                        >
+                          <Trash2 size={14} />
+                          <span>Eliminar</span>
+                        </button>
+                      ) : (
+                        <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Automático (Compras)</span>
+                      )}
+                    </div>
+                  );
+                },
+              },
+            ],
+            []
+          )}
+          wrapClassName="inv-table-wrap"
+          tableClassName="inv-table"
+          isLoading={isLoading}
+          emptyMessage="No hay gastos ni compras registradas en este rango de fechas."
+        />
+        <PaginationControls
+          pagination={pagination}
+          currentCount={combinedRows.length}
+          itemLabel="movimientos de gasto"
+          isFetching={isFetching}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Modal: Registrar Gasto Operativo */}

@@ -1,6 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { Company } from '../types';
+import { useDebounce } from '../hooks/useDebounce';
+import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
+import { PaginationControls } from './PaginationControls';
 import {
   Plus,
   Search,
@@ -17,11 +21,11 @@ import {
 } from 'lucide-react';
 
 export const CompaniesView: React.FC = () => {
-  const [companies, setCompanies] = useState<Company[]>([]);
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -39,23 +43,28 @@ export const CompaniesView: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  const fetchCompanies = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const activeParam = activeFilter === 'all' ? undefined : activeFilter === 'active';
-      const res = await api.getCompanies({ search, active: activeParam });
-      setCompanies(res.companies);
-    } catch (err: any) {
-      setError(err.message || 'Error al cargar proveedores');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const activeParam = activeFilter === 'all' ? undefined : activeFilter === 'active';
 
-  useEffect(() => {
-    fetchCompanies();
-  }, [search, activeFilter]);
+  const {
+    data,
+    isLoading,
+    isFetching,
+    error: queryError,
+    refetch,
+  } = useQuery({
+    queryKey: ['companies', { page, search: debouncedSearch, active: activeFilter }],
+    queryFn: () => api.getCompanies({ search: debouncedSearch, active: activeParam, page, per_page: 10 }),
+    placeholderData: keepPreviousData,
+  });
+
+  const companies = data?.companies ?? [];
+  const pagination = data?.pagination;
+  const error = queryError ? (queryError as Error).message : null;
+
+  const invalidateCompanies = () => {
+    queryClient.invalidateQueries({ queryKey: ['companies'] });
+    queryClient.invalidateQueries({ queryKey: ['companies-select'] });
+  };
 
   const handleOpenCreate = () => {
     setEditingCompany(null);
@@ -110,7 +119,7 @@ export const CompaniesView: React.FC = () => {
         await api.createCompany(formData);
       }
       setIsModalOpen(false);
-      fetchCompanies();
+      invalidateCompanies();
     } catch (err: any) {
       setFormError(err.message || 'Error al guardar proveedor');
     } finally {
@@ -130,11 +139,151 @@ export const CompaniesView: React.FC = () => {
       } else {
         await api.updateCompany(comp.id, { active: true });
       }
-      fetchCompanies();
+      invalidateCompanies();
     } catch (err: any) {
       alert(err.message || 'Error al cambiar estado del proveedor');
     }
   };
+
+  const columns = useMemo<ColumnDef<Company, any>[]>(
+    () => [
+      {
+        accessorKey: 'ruc',
+        header: 'RUC',
+        cell: ({ row }) => (
+          <span className="font-mono font-medium" style={{ color: '#0f172a' }}>
+            {row.original.ruc}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'business_name',
+        header: 'Razón Social',
+        cell: ({ row }) => {
+          const comp = row.original;
+          return (
+            <div>
+              <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.98rem' }}>
+                {comp.business_name}
+              </div>
+              {comp.address && (
+                <div
+                  style={{
+                    fontSize: '0.8rem',
+                    color: '#64748b',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.25rem',
+                    marginTop: '0.15rem',
+                  }}
+                >
+                  <MapPin size={12} /> {comp.address}
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'trade_name',
+        header: 'Nombre Comercial',
+        cell: ({ row }) =>
+          row.original.trade_name ? (
+            <span style={{ fontWeight: 500, color: '#334155' }}>{row.original.trade_name}</span>
+          ) : (
+            <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>—</span>
+          ),
+      },
+      {
+        accessorKey: 'contact_name',
+        header: 'Contacto',
+        cell: ({ row }) =>
+          row.original.contact_name ? (
+            <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#334155' }}>
+              <UserIcon size={14} style={{ color: '#64748b' }} />
+              {row.original.contact_name}
+            </span>
+          ) : (
+            <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>—</span>
+          ),
+      },
+      {
+        accessorKey: 'phone',
+        header: 'Teléfono',
+        cell: ({ row }) =>
+          row.original.phone ? (
+            <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#334155' }}>
+              <Phone size={14} style={{ color: '#64748b' }} />
+              {row.original.phone}
+            </span>
+          ) : (
+            <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>—</span>
+          ),
+      },
+      {
+        accessorKey: 'email',
+        header: 'Correo',
+        cell: ({ row }) =>
+          row.original.email ? (
+            <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#334155' }}>
+              <Mail size={14} style={{ color: '#64748b' }} />
+              {row.original.email}
+            </span>
+          ) : (
+            <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>—</span>
+          ),
+      },
+      {
+        accessorKey: 'active',
+        header: 'Estado',
+        cell: ({ row }) =>
+          row.original.active ? (
+            <span className="badge-pill badge-green">Activo</span>
+          ) : (
+            <span className="badge-pill badge-red">Inactivo</span>
+          ),
+      },
+      {
+        id: 'actions',
+        header: () => <div style={{ textAlign: 'right' }}>Acciones</div>,
+        cell: ({ row }) => {
+          const comp = row.original;
+          return (
+            <div style={{ textAlign: 'right' }}>
+              <div className="prod-action-btn-row">
+                <button
+                  onClick={() => handleOpenEdit(comp)}
+                  className="btn-tbl-edit"
+                  title="Editar proveedor"
+                >
+                  <Edit2 size={14} />
+                  <span>Editar</span>
+                </button>
+                <button
+                  onClick={() => handleToggleStatus(comp)}
+                  className={comp.active ? 'btn-tbl-deact' : 'btn-tbl-act'}
+                  title={comp.active ? 'Desactivar proveedor' : 'Activar proveedor'}
+                >
+                  {comp.active ? (
+                    <>
+                      <XCircle size={14} />
+                      <span>Desactivar</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle size={14} />
+                      <span>Activar</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          );
+        },
+      },
+    ],
+    []
+  );
 
   return (
     <div className="catalog-container">
@@ -164,7 +313,10 @@ export const CompaniesView: React.FC = () => {
             type="text"
             placeholder="Buscar por RUC, razón social, nombre comercial o contacto..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
           />
         </div>
 
@@ -174,32 +326,41 @@ export const CompaniesView: React.FC = () => {
             <button
               type="button"
               className={`filter-pill-btn ${activeFilter === 'all' ? 'active' : ''}`}
-              onClick={() => setActiveFilter('all')}
+              onClick={() => {
+                setActiveFilter('all');
+                setPage(1);
+              }}
             >
               Todos
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${activeFilter === 'active' ? 'active' : ''}`}
-              onClick={() => setActiveFilter('active')}
+              onClick={() => {
+                setActiveFilter('active');
+                setPage(1);
+              }}
             >
               Activos
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${activeFilter === 'inactive' ? 'active' : ''}`}
-              onClick={() => setActiveFilter('inactive')}
+              onClick={() => {
+                setActiveFilter('inactive');
+                setPage(1);
+              }}
             >
               Inactivos
             </button>
           </div>
 
           <button
-            onClick={fetchCompanies}
+            onClick={() => refetch()}
             className="btn-icon"
             title="Recargar proveedores"
           >
-            <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+            <RefreshCw size={16} className={isFetching ? 'animate-spin' : ''} />
           </button>
         </div>
       </div>
@@ -212,128 +373,24 @@ export const CompaniesView: React.FC = () => {
         </div>
       )}
 
-      {/* Tabla Limpia y Luminosa de Proveedores */}
+      {/* Tabla Limpia y Luminosa de Proveedores con TanStack Table */}
       <div className="products-card-table">
-        <table className="products-table-clean">
-          <thead>
-            <tr>
-              <th style={{ width: '130px' }}>RUC</th>
-              <th>Razón Social</th>
-              <th>Nombre Comercial</th>
-              <th>Contacto</th>
-              <th>Teléfono</th>
-              <th>Correo</th>
-              <th>Estado</th>
-              <th style={{ textAlign: 'right' }}>Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  Cargando proveedores...
-                </td>
-              </tr>
-            ) : companies.length === 0 ? (
-              <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  No se encontraron proveedores registrados.
-                </td>
-              </tr>
-            ) : (
-              companies.map((comp) => (
-                <tr key={comp.id} className={!comp.active ? 'row-inactive' : ''}>
-                  <td className="font-mono font-medium" style={{ color: '#0f172a' }}>
-                    {comp.ruc}
-                  </td>
-                  <td>
-                    <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.98rem' }}>
-                      {comp.business_name}
-                    </div>
-                    {comp.address && (
-                      <div style={{ fontSize: '0.8rem', color: '#64748b', display: 'flex', alignItems: 'center', gap: '0.25rem', marginTop: '0.15rem' }}>
-                        <MapPin size={12} /> {comp.address}
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    {comp.trade_name ? (
-                      <span style={{ fontWeight: 500, color: '#334155' }}>{comp.trade_name}</span>
-                    ) : (
-                      <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>—</span>
-                    )}
-                  </td>
-                  <td>
-                    {comp.contact_name ? (
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#334155' }}>
-                        <UserIcon size={14} style={{ color: '#64748b' }} />
-                        {comp.contact_name}
-                      </span>
-                    ) : (
-                      <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>—</span>
-                    )}
-                  </td>
-                  <td>
-                    {comp.phone ? (
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#334155' }}>
-                        <Phone size={14} style={{ color: '#64748b' }} />
-                        {comp.phone}
-                      </span>
-                    ) : (
-                      <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>—</span>
-                    )}
-                  </td>
-                  <td>
-                    {comp.email ? (
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#334155' }}>
-                        <Mail size={14} style={{ color: '#64748b' }} />
-                        {comp.email}
-                      </span>
-                    ) : (
-                      <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>—</span>
-                    )}
-                  </td>
-                  <td>
-                    {comp.active ? (
-                      <span className="badge-pill badge-green">Activo</span>
-                    ) : (
-                      <span className="badge-pill badge-red">Inactivo</span>
-                    )}
-                  </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div className="prod-action-btn-row">
-                      <button
-                        onClick={() => handleOpenEdit(comp)}
-                        className="btn-tbl-edit"
-                        title="Editar proveedor"
-                      >
-                        <Edit2 size={14} />
-                        <span>Editar</span>
-                      </button>
-                      <button
-                        onClick={() => handleToggleStatus(comp)}
-                        className={comp.active ? 'btn-tbl-deact' : 'btn-tbl-act'}
-                        title={comp.active ? 'Desactivar proveedor' : 'Activar proveedor'}
-                      >
-                        {comp.active ? (
-                          <>
-                            <XCircle size={14} />
-                            <span>Desactivar</span>
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle size={14} />
-                            <span>Activar</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+        <DataTable
+          data={companies}
+          columns={columns}
+          wrapClassName=""
+          tableClassName="products-table-clean"
+          isLoading={isLoading}
+          emptyMessage="No se encontraron proveedores registrados."
+          getRowClassName={(comp) => (!comp.active ? 'row-inactive' : '')}
+        />
+        <PaginationControls
+          pagination={pagination}
+          currentCount={companies.length}
+          itemLabel="proveedores"
+          isFetching={isFetching}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Modal Crear / Editar Proveedor (Rediseño en 2 Columnas) */}

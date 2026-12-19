@@ -1,6 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { Company, Product, ProductPresentation, Purchase } from '../types';
+import { useDebounce } from '../hooks/useDebounce';
+import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
+import { PaginationControls } from './PaginationControls';
+import type { Product, ProductPresentation, Purchase } from '../types';
 import {
   Plus,
   Search,
@@ -32,13 +36,11 @@ interface PurchaseFormLine {
 }
 
 export const PurchasesView: React.FC = () => {
-  const [purchases, setPurchases] = useState<Purchase[]>([]);
-  const [companies, setCompanies] = useState<Company[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   // Detail Modal
   const [selectedPurchase, setSelectedPurchase] = useState<Purchase | null>(null);
@@ -73,42 +75,54 @@ export const PurchasesView: React.FC = () => {
   const [scanMessage, setScanMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const scanInputRef = useRef<HTMLInputElement>(null);
 
-  const fetchPurchases = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const res = await api.getPurchases({
-        search,
+  const { data: compRes } = useQuery({
+    queryKey: ['companies-select'],
+    queryFn: () => api.getCompanies({ active: true, per_page: 500 }),
+    staleTime: 2 * 60_000,
+  });
+  const companies = compRes?.companies ?? [];
+
+  const { data: prodRes } = useQuery({
+    queryKey: ['products-select'],
+    queryFn: () => api.getProducts({ active: true, per_page: 500 }),
+    staleTime: 2 * 60_000,
+  });
+  const products = prodRes?.products ?? [];
+
+  const {
+    data: purchasesRes,
+    isLoading,
+    isFetching,
+    error: queryError,
+    refetch: refetchPurchases,
+  } = useQuery({
+    queryKey: ['purchases', { page, search: debouncedSearch, status: statusFilter }],
+    queryFn: () =>
+      api.getPurchases({
+        search: debouncedSearch,
         status: statusFilter === 'all' ? undefined : statusFilter,
-      });
-      setPurchases(res.purchases);
-    } catch (err: any) {
-      setError(err.message || 'Error al cargar compras');
-    } finally {
-      setIsLoading(false);
-    }
+        page,
+        per_page: 10,
+      }),
+    placeholderData: keepPreviousData,
+  });
+
+  const purchases = purchasesRes?.purchases ?? [];
+  const pagination = purchasesRes?.pagination;
+  const error = queryError ? (queryError as Error).message : null;
+
+  const invalidatePurchases = () => {
+    queryClient.invalidateQueries({ queryKey: ['purchases'] });
+    queryClient.invalidateQueries({ queryKey: ['products'] });
+    queryClient.invalidateQueries({ queryKey: ['products-select'] });
+    queryClient.invalidateQueries({ queryKey: ['inventory'] });
+    queryClient.invalidateQueries({ queryKey: ['batches'] });
+    queryClient.invalidateQueries({ queryKey: ['movements'] });
+    queryClient.invalidateQueries({ queryKey: ['expenses'] });
+    queryClient.invalidateQueries({ queryKey: ['low-stock'] });
+    queryClient.invalidateQueries({ queryKey: ['expired-batches-kpi'] });
+    queryClient.invalidateQueries({ queryKey: ['expiring-batches-kpi'] });
   };
-
-  const fetchDependencies = async () => {
-    try {
-      const [compRes, prodRes] = await Promise.all([
-        api.getCompanies({ active: true }),
-        api.getProducts({ active: true }),
-      ]);
-      setCompanies(compRes.companies);
-      setProducts(prodRes.products);
-    } catch (err) {
-      console.error('Error fetching companies/products:', err);
-    }
-  };
-
-  useEffect(() => {
-    fetchPurchases();
-  }, [search, statusFilter]);
-
-  useEffect(() => {
-    fetchDependencies();
-  }, []);
 
   const handleOpenCreate = () => {
     setHeaderData({
@@ -361,7 +375,7 @@ export const PurchasesView: React.FC = () => {
       }
 
       setIsCreateOpen(false);
-      fetchPurchases();
+      invalidatePurchases();
     } catch (err: any) {
       setCreateError(err.message || 'Error al guardar la compra');
     } finally {
@@ -373,7 +387,7 @@ export const PurchasesView: React.FC = () => {
     if (window.confirm('¿Confirmar esta compra? Los productos y lotes ingresarán formalmente al inventario.')) {
       try {
         await api.confirmPurchase(purchaseId);
-        fetchPurchases();
+        invalidatePurchases();
         if (selectedPurchase && selectedPurchase.id === purchaseId) {
           const res = await api.getPurchase(purchaseId);
           setSelectedPurchase(res.purchase);
@@ -406,7 +420,7 @@ export const PurchasesView: React.FC = () => {
     try {
       await api.cancelPurchase(cancelPurchaseTarget.id, cancelReason);
       setIsCancelModalOpen(false);
-      fetchPurchases();
+      invalidatePurchases();
       if (selectedPurchase && selectedPurchase.id === cancelPurchaseTarget.id) {
         const res = await api.getPurchase(cancelPurchaseTarget.id);
         setSelectedPurchase(res.purchase);
@@ -422,7 +436,7 @@ export const PurchasesView: React.FC = () => {
     if (window.confirm('¿Deseas eliminar este borrador de compra?')) {
       try {
         await api.deletePurchase(purchaseId);
-        fetchPurchases();
+        invalidatePurchases();
         if (selectedPurchase && selectedPurchase.id === purchaseId) {
           setIsDetailOpen(false);
         }
@@ -458,9 +472,12 @@ export const PurchasesView: React.FC = () => {
           <Search size={18} className="search-icon" />
           <input
             type="text"
-            placeholder="Buscar por proveedor, RUC, serie o número..."
+            placeholder="Buscar por proveedor, RUC, serie, número o notas..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
           />
         </div>
 
@@ -469,39 +486,51 @@ export const PurchasesView: React.FC = () => {
             <button
               type="button"
               className={`filter-pill-btn ${statusFilter === 'all' ? 'active' : ''}`}
-              onClick={() => setStatusFilter('all')}
+              onClick={() => {
+                setStatusFilter('all');
+                setPage(1);
+              }}
             >
               Todos
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${statusFilter === 'draft' ? 'active' : ''}`}
-              onClick={() => setStatusFilter('draft')}
+              onClick={() => {
+                setStatusFilter('draft');
+                setPage(1);
+              }}
             >
               Borradores
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${statusFilter === 'confirmed' ? 'active' : ''}`}
-              onClick={() => setStatusFilter('confirmed')}
+              onClick={() => {
+                setStatusFilter('confirmed');
+                setPage(1);
+              }}
             >
               Confirmadas
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${statusFilter === 'cancelled' ? 'active' : ''}`}
-              onClick={() => setStatusFilter('cancelled')}
+              onClick={() => {
+                setStatusFilter('cancelled');
+                setPage(1);
+              }}
             >
               Canceladas
             </button>
           </div>
 
           <button
-            onClick={fetchPurchases}
+            onClick={() => refetchPurchases()}
             className="btn-icon"
             title="Recargar compras"
           >
-            <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+            <RefreshCw size={16} className={isFetching ? 'animate-spin' : ''} />
           </button>
         </div>
       </div>
@@ -514,118 +543,167 @@ export const PurchasesView: React.FC = () => {
         </div>
       )}
 
-      {/* Tabla de Compras */}
+      {/* Tabla de Compras con TanStack Table + Paginación 10 en 10 */}
       <div className="products-card-table">
-        <table className="products-table-clean">
-          <thead>
-            <tr>
-              <th style={{ width: '110px' }}>Fecha</th>
-              <th>Proveedor</th>
-              <th>Documento</th>
-              <th>Número</th>
-              <th>Total</th>
-              <th>Estado</th>
-              <th>Registrado Por</th>
-              <th style={{ textAlign: 'right' }}>Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  Cargando compras...
-                </td>
-              </tr>
-            ) : purchases.length === 0 ? (
-              <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  No se encontraron compras registradas.
-                </td>
-              </tr>
-            ) : (
-              purchases.map((p) => (
-                <tr key={p.id}>
-                  <td className="font-mono text-sm">{p.purchase_date}</td>
-                  <td>
-                    <div style={{ fontWeight: 700, color: '#0f172a' }}>
-                      {p.company?.business_name || 'Sin proveedor'}
+        <DataTable
+          data={purchases}
+          columns={useMemo<ColumnDef<Purchase, any>[]>(
+            () => [
+              {
+                accessorKey: 'purchase_date',
+                header: 'Fecha',
+                cell: ({ row }) => (
+                  <span className="font-mono text-sm">{row.original.purchase_date}</span>
+                ),
+              },
+              {
+                id: 'supplier',
+                header: 'Proveedor',
+                cell: ({ row }) => {
+                  const p = row.original;
+                  return (
+                    <div>
+                      <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                        {p.company?.business_name || 'Sin proveedor'}
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: '#64748b', fontFamily: 'monospace' }}>
+                        RUC: {p.company?.ruc}
+                      </div>
                     </div>
-                    <div style={{ fontSize: '0.8rem', color: '#64748b', fontFamily: 'monospace' }}>
-                      RUC: {p.company?.ruc}
-                    </div>
-                  </td>
-                  <td style={{ textTransform: 'capitalize' }}>{p.document_type}</td>
-                  <td className="font-mono font-medium">
-                    {p.series ? `${p.series}-${p.number}` : p.number || <span style={{ color: '#94a3b8' }}>—</span>}
-                  </td>
-                  <td style={{ fontWeight: 800, color: '#15803d', fontFamily: 'monospace', fontSize: '1rem' }}>
-                    S/ {Number(p.total).toFixed(2)}
-                  </td>
-                  <td>
-                    {p.status === 'confirmed' ? (
+                  );
+                },
+              },
+              {
+                accessorKey: 'document_type',
+                header: 'Documento',
+                cell: ({ row }) => (
+                  <span style={{ textTransform: 'capitalize' }}>{row.original.document_type}</span>
+                ),
+              },
+              {
+                accessorKey: 'number',
+                header: 'Número',
+                cell: ({ row }) => {
+                  const p = row.original;
+                  return (
+                    <span className="font-mono font-medium">
+                      {p.series ? `${p.series}-${p.number}` : p.number || <span style={{ color: '#94a3b8' }}>—</span>}
+                    </span>
+                  );
+                },
+              },
+              {
+                accessorKey: 'total',
+                header: 'Total',
+                cell: ({ row }) => (
+                  <span style={{ fontWeight: 800, color: '#15803d', fontFamily: 'monospace', fontSize: '1rem' }}>
+                    S/ {Number(row.original.total).toFixed(2)}
+                  </span>
+                ),
+              },
+              {
+                accessorKey: 'status',
+                header: 'Estado',
+                cell: ({ row }) => {
+                  const p = row.original;
+                  if (p.status === 'confirmed') {
+                    return (
                       <span className="badge-pill badge-green" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
                         <CheckCircle size={13} /> Confirmada
                       </span>
-                    ) : p.status === 'cancelled' ? (
+                    );
+                  }
+                  if (p.status === 'cancelled') {
+                    return (
                       <span className="badge-pill badge-gray" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
                         <XCircle size={13} /> Cancelada
                       </span>
-                    ) : (
-                      <span className="badge-pill badge-yellow" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-                        <Clock size={13} /> Borrador
-                      </span>
-                    )}
-                  </td>
-                  <td style={{ fontSize: '0.85rem', color: '#64748b' }}>{p.user_name || 'Administrador'}</td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div className="prod-action-btn-row">
-                      <button
-                        onClick={() => handleOpenDetail(p)}
-                        className="btn-tbl-pres"
-                        title="Ver detalle de la compra"
-                      >
-                        <Eye size={14} />
-                        <span>Ver detalle</span>
-                      </button>
-
-                      {p.status === 'draft' && (
-                        <>
-                          <button
-                            onClick={() => handleConfirmPurchase(p.id)}
-                            className="btn-tbl-act"
-                            title="Confirmar compra e ingresar stock"
-                          >
-                            <Check size={14} />
-                            <span>Confirmar</span>
-                          </button>
-                          <button
-                            onClick={() => handleDeleteDraft(p.id)}
-                            className="btn-tbl-deact"
-                            title="Eliminar borrador"
-                          >
-                            <Trash2 size={14} />
-                            <span>Eliminar</span>
-                          </button>
-                        </>
-                      )}
-
-                      {p.status === 'confirmed' && (
+                    );
+                  }
+                  return (
+                    <span className="badge-pill badge-yellow" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                      <Clock size={13} /> Borrador
+                    </span>
+                  );
+                },
+              },
+              {
+                accessorKey: 'user_name',
+                header: 'Registrado Por',
+                cell: ({ row }) => (
+                  <span style={{ fontSize: '0.85rem', color: '#64748b' }}>
+                    {row.original.user_name || 'Administrador'}
+                  </span>
+                ),
+              },
+              {
+                id: 'actions',
+                header: () => <div style={{ textAlign: 'right' }}>Acciones</div>,
+                cell: ({ row }) => {
+                  const p = row.original;
+                  return (
+                    <div style={{ textAlign: 'right' }}>
+                      <div className="prod-action-btn-row">
                         <button
-                          onClick={() => handleOpenCancelModal(p)}
-                          className="btn-tbl-deact"
-                          title="Anular compra y revertir stock"
+                          onClick={() => handleOpenDetail(p)}
+                          className="btn-tbl-pres"
+                          title="Ver detalle de la compra"
                         >
-                          <Ban size={14} />
-                          <span>Anular</span>
+                          <Eye size={14} />
+                          <span>Ver detalle</span>
                         </button>
-                      )}
+
+                        {p.status === 'draft' && (
+                          <>
+                            <button
+                              onClick={() => handleConfirmPurchase(p.id)}
+                              className="btn-tbl-act"
+                              title="Confirmar compra e ingresar stock"
+                            >
+                              <Check size={14} />
+                              <span>Confirmar</span>
+                            </button>
+                            <button
+                              onClick={() => handleDeleteDraft(p.id)}
+                              className="btn-tbl-deact"
+                              title="Eliminar borrador"
+                            >
+                              <Trash2 size={14} />
+                              <span>Eliminar</span>
+                            </button>
+                          </>
+                        )}
+
+                        {p.status === 'confirmed' && (
+                          <button
+                            onClick={() => handleOpenCancelModal(p)}
+                            className="btn-tbl-deact"
+                            title="Anular compra y revertir stock"
+                          >
+                            <Ban size={14} />
+                            <span>Anular</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+                  );
+                },
+              },
+            ],
+            [selectedPurchase]
+          )}
+          wrapClassName=""
+          tableClassName="products-table-clean"
+          isLoading={isLoading}
+          emptyMessage="No se encontraron compras registradas."
+        />
+        <PaginationControls
+          pagination={pagination}
+          currentCount={purchases.length}
+          itemLabel="compras"
+          isFetching={isFetching}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Modal Nueva Compra (Rediseño Estructurado) */}

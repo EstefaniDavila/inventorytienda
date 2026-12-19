@@ -1,6 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { Category } from '../types';
+import { useDebounce } from '../hooks/useDebounce';
+import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
+import { PaginationControls } from './PaginationControls';
 import {
   Plus,
   Search,
@@ -13,11 +17,11 @@ import {
 } from 'lucide-react';
 
 export const CategoriesView: React.FC = () => {
-  const [categories, setCategories] = useState<Category[]>([]);
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -30,23 +34,29 @@ export const CategoriesView: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  const fetchCategories = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const activeParam = activeFilter === 'all' ? undefined : activeFilter === 'active';
-      const res = await api.getCategories({ search, active: activeParam });
-      setCategories(res.categories);
-    } catch (err: any) {
-      setError(err.message || 'Error al cargar categorías');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const activeParam = activeFilter === 'all' ? undefined : activeFilter === 'active';
 
-  useEffect(() => {
-    fetchCategories();
-  }, [search, activeFilter]);
+  const {
+    data,
+    isLoading,
+    isFetching,
+    error: queryError,
+    refetch,
+  } = useQuery({
+    queryKey: ['categories', { page, search: debouncedSearch, active: activeFilter }],
+    queryFn: () => api.getCategories({ search: debouncedSearch, active: activeParam, page, per_page: 10 }),
+    placeholderData: keepPreviousData,
+  });
+
+  const categories = data?.categories ?? [];
+  const pagination = data?.pagination;
+  const error = queryError ? (queryError as Error).message : null;
+
+  const invalidateCategories = () => {
+    queryClient.invalidateQueries({ queryKey: ['categories'] });
+    queryClient.invalidateQueries({ queryKey: ['categories-select'] });
+    queryClient.invalidateQueries({ queryKey: ['products'] });
+  };
 
   const handleOpenCreate = () => {
     setEditingCategory(null);
@@ -82,7 +92,7 @@ export const CategoriesView: React.FC = () => {
         await api.createCategory(formData);
       }
       setIsModalOpen(false);
-      fetchCategories();
+      invalidateCategories();
     } catch (err: any) {
       setFormError(err.message || 'Error al guardar categoría');
     } finally {
@@ -102,11 +112,102 @@ export const CategoriesView: React.FC = () => {
       } else {
         await api.updateCategory(cat.id, { active: true });
       }
-      fetchCategories();
+      invalidateCategories();
     } catch (err: any) {
       alert(err.message || 'Error al actualizar estado de la categoría');
     }
   };
+
+  const columns = useMemo<ColumnDef<Category, any>[]>(
+    () => [
+      {
+        accessorKey: 'id',
+        header: 'ID',
+        cell: ({ row }) => (
+          <span className="font-mono text-sm" style={{ color: '#64748b' }}>
+            #{row.original.id}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'name',
+        header: 'Nombre de Categoría',
+        cell: ({ row }) => (
+          <span style={{ fontWeight: 700, color: '#0f172a', fontSize: '1rem' }}>
+            {row.original.name}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'description',
+        header: 'Descripción',
+        cell: ({ row }) => (
+          <span style={{ color: '#475569' }}>{row.original.description || '—'}</span>
+        ),
+      },
+      {
+        accessorKey: 'products_count',
+        header: 'Productos Vinculados',
+        cell: ({ row }) => (
+          <span
+            className="badge-pill badge-green"
+            style={{ background: '#eff6ff', color: '#2563eb', border: '1px solid #bfdbfe' }}
+          >
+            {row.original.products_count ?? 0} productos
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'active',
+        header: 'Estado',
+        cell: ({ row }) =>
+          row.original.active ? (
+            <span className="badge-pill badge-green">Activa</span>
+          ) : (
+            <span className="badge-pill badge-red">Inactiva</span>
+          ),
+      },
+      {
+        id: 'actions',
+        header: () => <div style={{ textAlign: 'right' }}>Acciones</div>,
+        cell: ({ row }) => {
+          const cat = row.original;
+          return (
+            <div style={{ textAlign: 'right' }}>
+              <div className="prod-action-btn-row">
+                <button
+                  onClick={() => handleOpenEdit(cat)}
+                  className="btn-tbl-edit"
+                  title="Editar categoría"
+                >
+                  <Edit2 size={14} />
+                  <span>Editar</span>
+                </button>
+                <button
+                  onClick={() => handleToggleActive(cat)}
+                  className={cat.active ? 'btn-tbl-deact' : 'btn-tbl-act'}
+                  title={cat.active ? 'Desactivar categoría' : 'Activar categoría'}
+                >
+                  {cat.active ? (
+                    <>
+                      <XCircle size={14} />
+                      <span>Desactivar</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle size={14} />
+                      <span>Activar</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          );
+        },
+      },
+    ],
+    []
+  );
 
   return (
     <div className="catalog-container">
@@ -136,7 +237,10 @@ export const CategoriesView: React.FC = () => {
             type="text"
             placeholder="Buscar por nombre o descripción..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
           />
         </div>
 
@@ -145,32 +249,41 @@ export const CategoriesView: React.FC = () => {
             <button
               type="button"
               className={`filter-pill-btn ${activeFilter === 'all' ? 'active' : ''}`}
-              onClick={() => setActiveFilter('all')}
+              onClick={() => {
+                setActiveFilter('all');
+                setPage(1);
+              }}
             >
               Todos
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${activeFilter === 'active' ? 'active' : ''}`}
-              onClick={() => setActiveFilter('active')}
+              onClick={() => {
+                setActiveFilter('active');
+                setPage(1);
+              }}
             >
               Activos
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${activeFilter === 'inactive' ? 'active' : ''}`}
-              onClick={() => setActiveFilter('inactive')}
+              onClick={() => {
+                setActiveFilter('inactive');
+                setPage(1);
+              }}
             >
               Inactivos
             </button>
           </div>
 
           <button
-            onClick={fetchCategories}
+            onClick={() => refetch()}
             className="btn-icon"
             title="Recargar categorías"
           >
-            <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+            <RefreshCw size={16} className={isFetching ? 'animate-spin' : ''} />
           </button>
         </div>
       </div>
@@ -182,84 +295,24 @@ export const CategoriesView: React.FC = () => {
         </div>
       )}
 
-      {/* Tabla */}
+      {/* Tabla con TanStack Table + Paginación 10 en 10 */}
       <div className="products-card-table">
-        <table className="products-table-clean">
-          <thead>
-            <tr>
-              <th style={{ width: '80px' }}>ID</th>
-              <th>Nombre de Categoría</th>
-              <th>Descripción</th>
-              <th>Productos Vinculados</th>
-              <th>Estado</th>
-              <th style={{ textAlign: 'right' }}>Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              <tr>
-                <td colSpan={6} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  Cargando categorías...
-                </td>
-              </tr>
-            ) : categories.length === 0 ? (
-              <tr>
-                <td colSpan={6} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  No se encontraron categorías registradas.
-                </td>
-              </tr>
-            ) : (
-              categories.map((cat) => (
-                <tr key={cat.id} className={!cat.active ? 'row-inactive' : ''}>
-                  <td className="font-mono text-sm" style={{ color: '#64748b' }}>#{cat.id}</td>
-                  <td style={{ fontWeight: 700, color: '#0f172a', fontSize: '1rem' }}>{cat.name}</td>
-                  <td style={{ color: '#475569' }}>{cat.description || '—'}</td>
-                  <td>
-                    <span className="badge-pill badge-green" style={{ background: '#eff6ff', color: '#2563eb', border: '1px solid #bfdbfe' }}>
-                      {cat.products_count ?? 0} productos
-                    </span>
-                  </td>
-                  <td>
-                    {cat.active ? (
-                      <span className="badge-pill badge-green">Activa</span>
-                    ) : (
-                      <span className="badge-pill badge-red">Inactiva</span>
-                    )}
-                  </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div className="prod-action-btn-row">
-                      <button
-                        onClick={() => handleOpenEdit(cat)}
-                        className="btn-tbl-edit"
-                        title="Editar categoría"
-                      >
-                        <Edit2 size={14} />
-                        <span>Editar</span>
-                      </button>
-                      <button
-                        onClick={() => handleToggleActive(cat)}
-                        className={cat.active ? 'btn-tbl-deact' : 'btn-tbl-act'}
-                        title={cat.active ? 'Desactivar categoría' : 'Activar categoría'}
-                      >
-                        {cat.active ? (
-                          <>
-                            <XCircle size={14} />
-                            <span>Desactivar</span>
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle size={14} />
-                            <span>Activar</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+        <DataTable
+          data={categories}
+          columns={columns}
+          wrapClassName=""
+          tableClassName="products-table-clean"
+          isLoading={isLoading}
+          emptyMessage="No se encontraron categorías registradas."
+          getRowClassName={(cat) => (!cat.active ? 'row-inactive' : '')}
+        />
+        <PaginationControls
+          pagination={pagination}
+          currentCount={categories.length}
+          itemLabel="categorías"
+          isFetching={isFetching}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Modal Crear / Editar Categoría */}

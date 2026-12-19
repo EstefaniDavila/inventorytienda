@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { formatStockWithPacks } from '../utils/stockFormat';
+import { useDebounce } from '../hooks/useDebounce';
+import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
+import { PaginationControls } from './PaginationControls';
 import type { Product, ProductPresentation, CashShift, Sale, CreateSalePayload, SalePayment } from '../types';
 import {
   Search,
@@ -33,6 +37,8 @@ interface CartItem {
 }
 
 export const PosView: React.FC = () => {
+  const queryClient = useQueryClient();
+
   // Cash Shift State
   const [currentShift, setCurrentShift] = useState<CashShift | null>(null);
   const [loadingShift, setLoadingShift] = useState(true);
@@ -42,9 +48,9 @@ export const PosView: React.FC = () => {
   const [countedCashInput, setCountedCashInput] = useState('');
   const [shiftNotesInput, setShiftNotesInput] = useState('');
 
-  // Catalog State for fast searching
-  const [catalog, setCatalog] = useState<Product[]>([]);
+  // Catalog State for fast searching (cached via TanStack Query + debounced server backup)
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebounce(searchQuery, 250);
   const [isScanning, setIsScanning] = useState(false);
 
   // Cart State
@@ -70,8 +76,8 @@ export const PosView: React.FC = () => {
 
   // History Modal State
   const [showHistoryModal, setShowHistoryModal] = useState(false);
-  const [salesHistory, setSalesHistory] = useState<Sale[]>([]);
   const [historyDateFilter, setHistoryDateFilter] = useState('');
+  const [historyPage, setHistoryPage] = useState(1);
   const [selectedHistorySale, setSelectedHistorySale] = useState<Sale | null>(null);
 
   // Alerts
@@ -80,11 +86,62 @@ export const PosView: React.FC = () => {
 
   const barcodeInputRef = useRef<HTMLInputElement>(null);
 
-  // Load active shift and products
-  useEffect(() => {
-    loadShift();
-    loadCatalog();
-  }, []);
+  const { data: catalogRes } = useQuery({
+    queryKey: ['products-select'],
+    queryFn: () => api.getProducts({ active: true, per_page: 500 }),
+    staleTime: 2 * 60_000,
+  });
+
+  const { data: serverSearchRes } = useQuery({
+    queryKey: ['pos-search', debouncedSearchQuery.trim()],
+    queryFn: () => api.getProducts({ search: debouncedSearchQuery.trim(), active: true, per_page: 20 }),
+    enabled: debouncedSearchQuery.trim().length >= 2,
+    staleTime: 30_000,
+  });
+
+  const catalog = useMemo(() => {
+    const base = catalogRes?.products ?? [];
+    const extra = serverSearchRes?.products ?? [];
+    if (extra.length === 0) return base;
+    const ids = new Set(base.map((p) => p.id));
+    const merged = [...base];
+    for (const p of extra) {
+      if (!ids.has(p.id)) merged.push(p);
+    }
+    return merged;
+  }, [catalogRes?.products, serverSearchRes?.products]);
+
+  const {
+    data: salesHistoryRes,
+    isLoading: isHistoryLoading,
+    isFetching: isHistoryFetching,
+    refetch: refetchSalesHistory,
+  } = useQuery({
+    queryKey: ['sales', { page: historyPage, from: historyDateFilter, to: historyDateFilter }],
+    queryFn: () =>
+      api.getSales({
+        page: historyPage,
+        per_page: 10,
+        from: historyDateFilter || undefined,
+        to: historyDateFilter || undefined,
+      }),
+    enabled: showHistoryModal,
+    placeholderData: keepPreviousData,
+  });
+
+  const salesHistory = salesHistoryRes?.sales ?? [];
+  const salesPagination = salesHistoryRes?.pagination;
+
+  const invalidateSalesAndStock = () => {
+    queryClient.invalidateQueries({ queryKey: ['products'] });
+    queryClient.invalidateQueries({ queryKey: ['products-select'] });
+    queryClient.invalidateQueries({ queryKey: ['pos-search'] });
+    queryClient.invalidateQueries({ queryKey: ['inventory'] });
+    queryClient.invalidateQueries({ queryKey: ['batches'] });
+    queryClient.invalidateQueries({ queryKey: ['movements'] });
+    queryClient.invalidateQueries({ queryKey: ['low-stock'] });
+    queryClient.invalidateQueries({ queryKey: ['sales'] });
+  };
 
   const loadShift = async () => {
     try {
@@ -102,28 +159,10 @@ export const PosView: React.FC = () => {
     }
   };
 
-  const loadCatalog = async () => {
-    try {
-      const res = await api.getProducts({ active: true });
-      setCatalog(res.products);
-    } catch (err: any) {
-      console.error('Error cargando catálogo:', err);
-    }
-  };
-
-  const loadSalesHistory = async (dayFilter?: string) => {
-    const activeDay = dayFilter !== undefined ? dayFilter : historyDateFilter;
-    try {
-      const res = await api.getSales({
-        per_page: 50,
-        from: activeDay || undefined,
-        to: activeDay || undefined,
-      });
-      setSalesHistory(res.sales);
-    } catch (err: any) {
-      console.error('Error cargando historial de ventas:', err);
-    }
-  };
+  // Load active shift
+  useEffect(() => {
+    loadShift();
+  }, []);
 
   // Keep barcode input focused for rapid cashier scanning
   useEffect(() => {
@@ -314,24 +353,17 @@ export const PosView: React.FC = () => {
         const result = await api.lookupBarcode(query);
         if (result && result.product) {
           addProductToCart(result.product, result.matched_presentation || null);
-          loadCatalog();
+          queryClient.invalidateQueries({ queryKey: ['products-select'] });
           return;
         }
       } catch {
         // No era código exacto; probar búsqueda general por nombre/código
       }
 
-      const searchRes = await api.getProducts({ search: query, active: true });
+      const searchRes = await api.getProducts({ search: query, active: true, per_page: 20 });
       const found = searchRes.products || [];
       if (found.length > 0) {
-        setCatalog((prev) => {
-          const existingIds = new Set(prev.map((item) => item.id));
-          const merged = [...prev];
-          for (const item of found) {
-            if (!existingIds.has(item.id)) merged.push(item);
-          }
-          return merged;
-        });
+        queryClient.setQueryData(['pos-search', query], searchRes);
 
         if (found.length === 1) {
           const extraPres = (found[0].presentations || []).filter(
@@ -521,7 +553,7 @@ export const PosView: React.FC = () => {
       setDniStatusMessage(null);
       triggerSuccess('✓ ¡Venta completada con éxito!');
       loadShift();
-      loadCatalog();
+      invalidateSalesAndStock();
     } catch (err: any) {
       triggerError(`Error al procesar la venta: ${err.message || 'Error desconocido'}`);
     } finally {
@@ -606,8 +638,7 @@ export const PosView: React.FC = () => {
     try {
       await api.cancelSale(saleId, 'Anulación solicitada desde caja');
       triggerSuccess('✓ Venta anulada y stock revertido correctamente.');
-      loadSalesHistory();
-      loadCatalog();
+      invalidateSalesAndStock();
       loadShift();
       setSelectedHistorySale(null);
     } catch (err: any) {
@@ -686,8 +717,9 @@ export const PosView: React.FC = () => {
 
           <button
             onClick={() => {
-              loadSalesHistory();
+              setHistoryPage(1);
               setShowHistoryModal(true);
+              refetchSalesHistory();
             }}
             className="btn-secondary"
             style={{ height: '42px', padding: '0 1rem' }}
@@ -1653,7 +1685,7 @@ export const PosView: React.FC = () => {
                     const d = new Date();
                     const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
                     setHistoryDateFilter(today);
-                    loadSalesHistory(today);
+                    setHistoryPage(1);
                   }}
                   className={historyDateFilter ? 'btn-primary' : 'btn-secondary'}
                   style={{ padding: '0.35rem 0.85rem', fontSize: '0.84rem', height: 'auto' }}
@@ -1664,7 +1696,7 @@ export const PosView: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setHistoryDateFilter('');
-                    loadSalesHistory('');
+                    setHistoryPage(1);
                   }}
                   className={!historyDateFilter ? 'btn-primary' : 'btn-secondary'}
                   style={{ padding: '0.35rem 0.85rem', fontSize: '0.84rem', height: 'auto' }}
@@ -1680,13 +1712,13 @@ export const PosView: React.FC = () => {
                     value={historyDateFilter}
                     onChange={(e) => {
                       setHistoryDateFilter(e.target.value);
-                      loadSalesHistory(e.target.value);
+                      setHistoryPage(1);
                     }}
                   />
                 </div>
               </div>
               <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#0f172a' }}>
-                Total cobrado:{' '}
+                Total página:{' '}
                 <span style={{ color: '#16a34a' }}>
                   S/ {salesHistory.filter((s) => s.status === 'completed').reduce((sum, s) => sum + s.total, 0).toFixed(2)}
                 </span>
@@ -1694,40 +1726,57 @@ export const PosView: React.FC = () => {
             </div>
 
             <div style={{ padding: '1.25rem', overflowY: 'auto', flex: 1 }}>
-              <table className="data-table" style={{ width: '100%', fontSize: '0.85rem' }}>
-                <thead>
-                  <tr>
-                    <th>Comprobante</th>
-                    <th>Fecha y Hora</th>
-                    <th>Cliente</th>
-                    <th>Forma de Pago</th>
-                    <th style={{ textAlign: 'right' }}>Total</th>
-                    <th style={{ textAlign: 'center' }}>Estado</th>
-                    <th style={{ textAlign: 'right' }}>Acciones</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {salesHistory.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} style={{ textAlign: 'center', padding: '2rem', color: '#94a3b8' }}>
-                        No hay ventas registradas aún.
-                      </td>
-                    </tr>
-                  ) : (
-                    salesHistory.map((s) => (
-                      <tr key={s.id}>
-                        <td style={{ fontWeight: 700, color: '#0f172a' }}>{s.sale_number}</td>
-                        <td style={{ color: '#64748b' }}>
-                          {new Date(s.created_at).toLocaleString()}
-                        </td>
-                        <td style={{ fontWeight: 600 }}>{s.customer_name}</td>
-                        <td style={{ color: '#475569' }}>
-                          {s.payments.map((p) => p.payment_method).join(', ')}
-                        </td>
-                        <td style={{ textAlign: 'right', fontWeight: 800, color: '#0f172a' }}>
-                          S/ {s.total.toFixed(2)}
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
+              <DataTable
+                data={salesHistory}
+                columns={[
+                  {
+                    accessorKey: 'sale_number',
+                    header: 'Comprobante',
+                    cell: ({ row }) => (
+                      <span style={{ fontWeight: 700, color: '#0f172a' }}>{row.original.sale_number}</span>
+                    ),
+                  },
+                  {
+                    accessorKey: 'created_at',
+                    header: 'Fecha y Hora',
+                    cell: ({ row }) => (
+                      <span style={{ color: '#64748b' }}>
+                        {new Date(row.original.created_at).toLocaleString()}
+                      </span>
+                    ),
+                  },
+                  {
+                    accessorKey: 'customer_name',
+                    header: 'Cliente',
+                    cell: ({ row }) => (
+                      <span style={{ fontWeight: 600 }}>{row.original.customer_name}</span>
+                    ),
+                  },
+                  {
+                    id: 'payments',
+                    header: 'Forma de Pago',
+                    cell: ({ row }) => (
+                      <span style={{ color: '#475569' }}>
+                        {row.original.payments.map((p) => p.payment_method).join(', ')}
+                      </span>
+                    ),
+                  },
+                  {
+                    accessorKey: 'total',
+                    header: () => <div style={{ textAlign: 'right' }}>Total</div>,
+                    cell: ({ row }) => (
+                      <div style={{ textAlign: 'right', fontWeight: 800, color: '#0f172a' }}>
+                        S/ {row.original.total.toFixed(2)}
+                      </div>
+                    ),
+                  },
+                  {
+                    accessorKey: 'status',
+                    header: () => <div style={{ textAlign: 'center' }}>Estado</div>,
+                    cell: ({ row }) => {
+                      const s = row.original;
+                      return (
+                        <div style={{ textAlign: 'center' }}>
                           <span
                             className={`badge ${s.status === 'completed' ? 'badge-confirmed' : 'badge-cancelled'}`}
                             style={{
@@ -1742,8 +1791,17 @@ export const PosView: React.FC = () => {
                           >
                             {s.status === 'completed' ? '✓ Completada' : '🔴 Anulada'}
                           </span>
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
+                        </div>
+                      );
+                    },
+                  },
+                  {
+                    id: 'actions',
+                    header: () => <div style={{ textAlign: 'right' }}>Acciones</div>,
+                    cell: ({ row }) => {
+                      const s = row.original;
+                      return (
+                        <div style={{ textAlign: 'right' }}>
                           <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
                             <button
                               type="button"
@@ -1764,12 +1822,23 @@ export const PosView: React.FC = () => {
                               </button>
                             )}
                           </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                        </div>
+                      );
+                    },
+                  },
+                ] as ColumnDef<Sale, any>[]}
+                wrapClassName=""
+                tableClassName="data-table"
+                isLoading={isHistoryLoading}
+                emptyMessage="No hay ventas registradas aún."
+              />
+              <PaginationControls
+                pagination={salesPagination}
+                currentCount={salesHistory.length}
+                itemLabel="ventas"
+                isFetching={isHistoryFetching}
+                onPageChange={setHistoryPage}
+              />
             </div>
 
             <div className="modal-actions" style={{ padding: '1rem 1.25rem', borderTop: '1px solid #e2e8f0', background: '#f8fafc' }}>

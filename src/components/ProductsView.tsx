@@ -1,8 +1,12 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { formatStockWithPacks } from '../utils/stockFormat';
 import { SearchableSelect } from './SearchableSelect';
-import type { Brand, Category, Product, ProductBarcode, ProductPresentation, BarcodeLookupResult } from '../types';
+import { useDebounce } from '../hooks/useDebounce';
+import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
+import { PaginationControls } from './PaginationControls';
+import type { Product, ProductBarcode, ProductPresentation, BarcodeLookupResult } from '../types';
 import {
   Package,
   Plus,
@@ -64,17 +68,15 @@ function detectBarcodeType(code: string): string {
 }
 
 export const ProductsView: React.FC = () => {
-  const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [brands, setBrands] = useState<Brand[]>([]);
+  const queryClient = useQueryClient();
 
   // Filtros y búsqueda
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [selectedCategory, setSelectedCategory] = useState<string>('');
   const [selectedBrand, setSelectedBrand] = useState<string>('');
   const [selectedActive, setSelectedActive] = useState<string>('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   // Modal para ver presentaciones de un producto
   const [viewingPresentationsProduct, setViewingPresentationsProduct] = useState<Product | null>(null);
@@ -142,48 +144,75 @@ export const ProductsView: React.FC = () => {
   const [imageError, setImageError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const loadInitialData = async () => {
-    try {
-      const [catsRes, brandsRes] = await Promise.all([
-        api.getCategories({ active: true }),
-        api.getBrands({ active: true }),
-      ]);
-      const activeCats = (catsRes.categories || []).filter((c) => c.active);
-      const activeBrs = (brandsRes.brands || []).filter((b) => b.active);
-      setCategories(activeCats);
-      setBrands(activeBrs);
-      return { activeCats, activeBrs };
-    } catch (err: any) {
-      console.error('Error loading metadata:', err);
-      return { activeCats: categories, activeBrs: brands };
-    }
-  };
+  const { data: categoriesSelectRes, refetch: refetchCatSelect } = useQuery({
+    queryKey: ['categories-select'],
+    queryFn: () => api.getCategories({ active: true, per_page: 500 }),
+    staleTime: 2 * 60_000,
+  });
+  const categories = useMemo(
+    () => (categoriesSelectRes?.categories ?? []).filter((c) => c.active),
+    [categoriesSelectRes]
+  );
 
-  const fetchProducts = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const res = await api.getProducts({
-        search,
+  const { data: brandsSelectRes, refetch: refetchBrandSelect } = useQuery({
+    queryKey: ['brands-select'],
+    queryFn: () => api.getBrands({ active: true, per_page: 500 }),
+    staleTime: 2 * 60_000,
+  });
+  const brands = useMemo(
+    () => (brandsSelectRes?.brands ?? []).filter((b) => b.active),
+    [brandsSelectRes]
+  );
+
+  const {
+    data: productsRes,
+    isLoading,
+    isFetching,
+    error: queryError,
+    refetch: refetchProducts,
+  } = useQuery({
+    queryKey: [
+      'products',
+      {
+        page,
+        search: debouncedSearch,
         category_id: selectedCategory,
         brand_id: selectedBrand,
         active: selectedActive,
-      });
-      setProducts(res.products);
-    } catch (err: any) {
-      setError(err.message || 'Error al cargar productos');
-    } finally {
-      setIsLoading(false);
-    }
+      },
+    ],
+    queryFn: () =>
+      api.getProducts({
+        search: debouncedSearch,
+        category_id: selectedCategory,
+        brand_id: selectedBrand,
+        active: selectedActive,
+        page,
+        per_page: 10,
+      }),
+    placeholderData: keepPreviousData,
+  });
+
+  const products = productsRes?.products ?? [];
+  const pagination = productsRes?.pagination;
+  const error = queryError ? (queryError as Error).message : null;
+
+  const loadInitialData = async () => {
+    const [cRes, bRes] = await Promise.all([refetchCatSelect(), refetchBrandSelect()]);
+    return {
+      activeCats: (cRes.data?.categories ?? []).filter((c) => c.active),
+      activeBrs: (bRes.data?.brands ?? []).filter((b) => b.active),
+    };
   };
 
-  useEffect(() => {
-    loadInitialData();
-  }, []);
-
-  useEffect(() => {
-    fetchProducts();
-  }, [search, selectedCategory, selectedBrand, selectedActive]);
+  const invalidateProducts = () => {
+    queryClient.invalidateQueries({ queryKey: ['products'] });
+    queryClient.invalidateQueries({ queryKey: ['products-select'] });
+    queryClient.invalidateQueries({ queryKey: ['inventory'] });
+    queryClient.invalidateQueries({ queryKey: ['batches'] });
+    queryClient.invalidateQueries({ queryKey: ['movements'] });
+    queryClient.invalidateQueries({ queryKey: ['low-stock'] });
+  };
 
   const handleOpenCreate = () => {
     setEditingProduct(null);
@@ -285,16 +314,16 @@ export const ProductsView: React.FC = () => {
       p.presentations && p.presentations.length > 0
         ? p.presentations.map((pr) => ({ ...pr }))
         : [
-            {
-              name: 'Unidad',
-              quantity_in_base_units: 1,
-              price: p.public_price,
-              cost: p.cost,
-              barcode: '',
-              can_be_sold: true,
-              active: true,
-            },
-          ]
+          {
+            name: 'Unidad',
+            quantity_in_base_units: 1,
+            price: p.public_price,
+            cost: p.cost,
+            barcode: '',
+            can_be_sold: true,
+            active: true,
+          },
+        ]
     );
 
     const existingPack = (p.presentations || []).find(
@@ -342,8 +371,8 @@ export const ProductsView: React.FC = () => {
         guessedFromBase === 'Caja'
           ? 'sobre'
           : guessedFromBase === 'Bolsa'
-          ? 'gramo'
-          : 'cápsula'
+            ? 'gramo'
+            : 'cápsula'
       );
       setPackPrice(String(p.public_price || ''));
       setPackCost(String(p.cost || ''));
@@ -668,7 +697,7 @@ export const ProductsView: React.FC = () => {
       }
 
       setIsModalOpen(false);
-      fetchProducts();
+      invalidateProducts();
     } catch (err: any) {
       setFormError(err.message || 'Error al guardar el producto');
     } finally {
@@ -688,7 +717,7 @@ export const ProductsView: React.FC = () => {
       } else {
         await api.updateProduct(p.id, { active: true });
       }
-      fetchProducts();
+      invalidateProducts();
     } catch (err: any) {
       alert(err.message || 'Error al actualizar estado del producto');
     }
@@ -757,9 +786,12 @@ export const ProductsView: React.FC = () => {
           <input
             type="text"
             className="catalog-search-input"
-            placeholder="Buscar producto, código o código de barras..."
+            placeholder="Buscar producto, código, código de barras, categoría o marca..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
           />
         </div>
 
@@ -769,21 +801,30 @@ export const ProductsView: React.FC = () => {
             <button
               type="button"
               className={`filter-pill-btn ${selectedActive === '' ? 'active' : ''}`}
-              onClick={() => setSelectedActive('')}
+              onClick={() => {
+                setSelectedActive('');
+                setPage(1);
+              }}
             >
               Todos
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${selectedActive === 'true' ? 'active' : ''}`}
-              onClick={() => setSelectedActive('true')}
+              onClick={() => {
+                setSelectedActive('true');
+                setPage(1);
+              }}
             >
               Activos
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${selectedActive === 'false' ? 'active' : ''}`}
-              onClick={() => setSelectedActive('false')}
+              onClick={() => {
+                setSelectedActive('false');
+                setPage(1);
+              }}
             >
               Inactivos
             </button>
@@ -792,10 +833,13 @@ export const ProductsView: React.FC = () => {
           <select
             className="catalog-select-clean"
             value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
+            onChange={(e) => {
+              setSelectedCategory(e.target.value);
+              setPage(1);
+            }}
           >
             <option value="">Todas las Categorías</option>
-            {categories.filter((c) => c.active).map((c) => (
+            {categories.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>
@@ -805,193 +849,220 @@ export const ProductsView: React.FC = () => {
           <select
             className="catalog-select-clean"
             value={selectedBrand}
-            onChange={(e) => setSelectedBrand(e.target.value)}
+            onChange={(e) => {
+              setSelectedBrand(e.target.value);
+              setPage(1);
+            }}
           >
             <option value="">Todas las Marcas</option>
-            {brands.filter((b) => b.active).map((b) => (
+            {brands.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
               </option>
             ))}
           </select>
 
-          <button onClick={fetchProducts} className="btn-icon" title="Actualizar lista">
-            <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+          <button onClick={() => refetchProducts()} className="btn-icon" title="Actualizar lista">
+            <RefreshCw size={16} className={isFetching ? 'animate-spin' : ''} />
           </button>
         </div>
       </div>
 
-      {/* Tabla Limpia y Legible de Productos */}
+      {/* Tabla Limpia y Legible de Productos con TanStack Table + Paginación 10 en 10 */}
       <div className="products-card-table">
-        <table className="products-table-clean">
-          <thead>
-            <tr>
-              <th style={{ width: '64px', textAlign: 'center' }}>Imagen</th>
-              <th>Código</th>
-              <th>Producto</th>
-              <th>Categoría</th>
-              <th>Precio</th>
-              <th>Stock</th>
-              <th>Estado</th>
-              <th style={{ textAlign: 'right' }}>Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  Cargando productos...
-                </td>
-              </tr>
-            ) : products.length === 0 ? (
-              <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  No se encontraron productos con los filtros seleccionados.
-                </td>
-              </tr>
-            ) : (
-              products.map((p) => {
+        <DataTable
+          data={products}
+          columns={[
+            {
+              id: 'image',
+              header: () => <div style={{ textAlign: 'center' }}>Imagen</div>,
+              cell: ({ row }) => {
+                const p = row.original;
+                return (
+                  <div style={{ textAlign: 'center' }}>
+                    <div className="prod-thumb-box">
+                      {p.image_url ? (
+                        <img
+                          src={p.image_url}
+                          alt={p.name}
+                          className="prod-thumb-img"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <span className="prod-thumb-placeholder" title="Sin imagen">
+                          📦
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              },
+            },
+            {
+              accessorKey: 'internal_code',
+              header: 'Código',
+              cell: ({ row }) => {
+                const p = row.original;
                 const primaryBarcode = p.barcodes?.find((b) => b.is_primary)?.barcode || p.barcodes?.[0]?.barcode;
+                return (
+                  <div>
+                    <div className="prod-code-main">{p.internal_code}</div>
+                    {primaryBarcode && (
+                      <div className="prod-barcode-sub" title={`Código de barras: ${primaryBarcode}`}>
+                        <BarcodeIcon size={12} /> {primaryBarcode}
+                      </div>
+                    )}
+                  </div>
+                );
+              },
+            },
+            {
+              accessorKey: 'name',
+              header: 'Producto',
+              cell: ({ row }) => {
+                const p = row.original;
+                return (
+                  <div>
+                    <div className="prod-name-main">{p.name}</div>
+                    {p.tracks_expiration && (
+                      <span className="prod-badge-exp">Controla vencimiento</span>
+                    )}
+                  </div>
+                );
+              },
+            },
+            {
+              id: 'category',
+              header: 'Categoría',
+              cell: ({ row }) => {
+                const p = row.original;
+                return (
+                  <div>
+                    <div className="prod-cat-text">{p.category?.name || 'Sin Categoría'}</div>
+                    <div className="prod-brand-text">{p.brand?.name || 'Genérico'}</div>
+                  </div>
+                );
+              },
+            },
+            {
+              accessorKey: 'public_price',
+              header: 'Precio',
+              cell: ({ row }) => {
+                const p = row.original;
+                return (
+                  <div>
+                    <div className="prod-price-text">S/ {p.public_price.toFixed(2)}</div>
+                    <div className="prod-cost-sub">Costo: S/ {p.cost.toFixed(2)}</div>
+                  </div>
+                );
+              },
+            },
+            {
+              id: 'stock',
+              header: 'Stock',
+              cell: ({ row }) => {
+                const p = row.original;
                 const stockVal = p.current_stock ?? 0;
                 const minStock = p.minimum_stock || 0;
-
+                const stockInfo = formatStockWithPacks(stockVal, p.base_unit, p.presentations);
                 return (
-                  <tr key={p.id} className={!p.active ? 'row-inactive' : ''}>
-                    {/* Imagen o Emoji 📦 */}
-                    <td style={{ textAlign: 'center' }}>
-                      <div className="prod-thumb-box">
-                        {p.image_url ? (
-                          <img
-                            src={p.image_url}
-                            alt={p.name}
-                            className="prod-thumb-img"
-                            loading="lazy"
-                          />
-                        ) : (
-                          <span className="prod-thumb-placeholder" title="Sin imagen">
-                            📦
-                          </span>
-                        )}
+                  <div>
+                    <span
+                      className={`stock-pill ${stockVal > minStock
+                        ? 'stock-pill-ok'
+                        : stockVal > 0
+                          ? 'stock-pill-low'
+                          : 'stock-pill-out'
+                        }`}
+                    >
+                      {stockInfo.primary}
+                    </span>
+                    {stockInfo.detail && (
+                      <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.2rem', fontWeight: 600 }}>
+                        {stockInfo.detail}
                       </div>
-                    </td>
-
-                    {/* Código Interno y Barcode */}
-                    <td>
-                      <div className="prod-code-main">{p.internal_code}</div>
-                      {primaryBarcode && (
-                        <div className="prod-barcode-sub" title={`Código de barras: ${primaryBarcode}`}>
-                          <BarcodeIcon size={12} /> {primaryBarcode}
-                        </div>
-                      )}
-                    </td>
-
-                    {/* Producto */}
-                    <td>
-                      <div className="prod-name-main">{p.name}</div>
-                      {p.tracks_expiration && (
-                        <span className="prod-badge-exp">Controla vencimiento</span>
-                      )}
-                    </td>
-
-                    {/* Categoría y Marca */}
-                    <td>
-                      <div className="prod-cat-text">{p.category?.name || 'Sin Categoría'}</div>
-                      <div className="prod-brand-text">{p.brand?.name || 'Genérico'}</div>
-                    </td>
-
-                    {/* Precio de Venta */}
-                    <td>
-                      <div className="prod-price-text">S/ {p.public_price.toFixed(2)}</div>
-                      <div className="prod-cost-sub">Costo: S/ {p.cost.toFixed(2)}</div>
-                    </td>
-
-                    {/* Stock */}
-                    <td>
-                      {(() => {
-                        const stockInfo = formatStockWithPacks(stockVal, p.base_unit, p.presentations);
-                        return (
-                          <div>
-                            <span
-                              className={`stock-pill ${
-                                stockVal > minStock
-                                  ? 'stock-pill-ok'
-                                  : stockVal > 0
-                                  ? 'stock-pill-low'
-                                  : 'stock-pill-out'
-                              }`}
-                            >
-                              {stockInfo.primary}
-                            </span>
-                            {stockInfo.detail && (
-                              <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.2rem', fontWeight: 600 }}>
-                                {stockInfo.detail}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </td>
-
-                    {/* Estado */}
-                    <td>
-                      {p.active ? (
-                        <span className="badge-pill badge-green">Activo</span>
-                      ) : (
-                        <span className="badge-pill badge-red">Inactivo</span>
-                      )}
-                    </td>
-
-                    {/* Acciones con texto claro e iconos */}
-                    <td style={{ textAlign: 'right' }}>
-                      <div className="prod-action-btn-row">
-                        {p.presentations && p.presentations.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setViewingPresentationsProduct(p)}
-                            className="btn-tbl-pres"
-                            title="Ver presentaciones del producto"
-                          >
-                            <Eye size={14} />
-                            <span>Presentaciones</span>
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEdit(p)}
-                          className="btn-tbl-edit"
-                          title="Editar producto"
-                        >
-                          <Edit2 size={14} />
-                          <span>Editar</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleToggleActive(p)}
-                          className={p.active ? 'btn-tbl-deact' : 'btn-tbl-act'}
-                          title={p.active ? 'Desactivar producto' : 'Activar producto'}
-                        >
-                          {p.active ? (
-                            <>
-                              <XCircle size={14} />
-                              <span>Desactivar</span>
-                            </>
-                          ) : (
-                            <>
-                              <CheckCircle size={14} />
-                              <span>Activar</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
+                    )}
+                  </div>
                 );
-              })
-            )}
-          </tbody>
-        </table>
+              },
+            },
+            {
+              accessorKey: 'active',
+              header: 'Estado',
+              cell: ({ row }) =>
+                row.original.active ? (
+                  <span className="badge-pill badge-green">Activo</span>
+                ) : (
+                  <span className="badge-pill badge-red">Inactivo</span>
+                ),
+            },
+            {
+              id: 'actions',
+              header: () => <div style={{ textAlign: 'right' }}>Acciones</div>,
+              cell: ({ row }) => {
+                const p = row.original;
+                return (
+                  <div style={{ textAlign: 'right' }}>
+                    <div className="prod-action-btn-row">
+                      {p.presentations && p.presentations.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setViewingPresentationsProduct(p)}
+                          className="btn-tbl-pres"
+                          title="Ver presentaciones del producto"
+                        >
+                          <Eye size={14} />
+                          <span>Presentaciones</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(p)}
+                        className="btn-tbl-edit"
+                        title="Editar producto"
+                      >
+                        <Edit2 size={14} />
+                        <span>Editar</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleActive(p)}
+                        className={p.active ? 'btn-tbl-deact' : 'btn-tbl-act'}
+                        title={p.active ? 'Desactivar producto' : 'Activar producto'}
+                      >
+                        {p.active ? (
+                          <>
+                            <XCircle size={14} />
+                            <span>Desactivar</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle size={14} />
+                            <span>Activar</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              },
+            },
+          ] as ColumnDef<Product, any>[]}
+          wrapClassName=""
+          tableClassName="products-table-clean"
+          isLoading={isLoading}
+          emptyMessage="No se encontraron productos con los filtros seleccionados."
+          getRowClassName={(p) => (!p.active ? 'row-inactive' : '')}
+        />
+        <PaginationControls
+          pagination={pagination}
+          currentCount={products.length}
+          itemLabel="productos"
+          isFetching={isFetching}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Modal: Ver Presentaciones */}

@@ -1,7 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { formatStockWithPacks } from '../utils/stockFormat';
-import type { Category, Brand, Product, ProductBatch, InventoryItem, InventoryMovement } from '../types';
+import { useDebounce } from '../hooks/useDebounce';
+import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
+import { PaginationControls } from './PaginationControls';
+import type { ProductBatch, InventoryItem, InventoryMovement } from '../types';
 import {
   Boxes,
   History,
@@ -20,46 +24,39 @@ import {
 } from 'lucide-react';
 
 export const InventoryView: React.FC = () => {
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<'stock' | 'kardex' | 'batches' | 'adjustments'>('stock');
-
-  // Dependencies
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [brands, setBrands] = useState<Brand[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
 
   // =====================
   // TAB 1: STOCK STATE
   // =====================
-  const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [stockSearch, setStockSearch] = useState('');
+  const debouncedStockSearch = useDebounce(stockSearch, 300);
   const [categoryFilter, setCategoryFilter] = useState('');
   const [brandFilter, setBrandFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [isStockLoading, setIsStockLoading] = useState(false);
-
-  // Quick stats
-  const [lowStockCount, setLowStockCount] = useState(0);
-  const [expiredCount, setExpiredCount] = useState(0);
-  const [expiringCount, setExpiringCount] = useState(0);
+  const [stockPage, setStockPage] = useState(1);
 
   // =====================
   // TAB 2: KARDEX STATE
   // =====================
-  const [movements, setMovements] = useState<InventoryMovement[]>([]);
+  const [kardexSearch, setKardexSearch] = useState('');
+  const debouncedKardexSearch = useDebounce(kardexSearch, 300);
   const [kardexProduct, setKardexProduct] = useState('');
   const [kardexType, setKardexType] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
-  const [isKardexLoading, setIsKardexLoading] = useState(false);
+  const [kardexPage, setKardexPage] = useState(1);
 
   // =====================
   // TAB 3: LOTES STATE
   // =====================
-  const [batches, setBatches] = useState<ProductBatch[]>([]);
+  const [batchSearch, setBatchSearch] = useState('');
+  const debouncedBatchSearch = useDebounce(batchSearch, 300);
   const [batchProductFilter, setBatchProductFilter] = useState('');
   const [batchStatusFilter, setBatchStatusFilter] = useState('all');
   const [expiringDays, setExpiringDays] = useState(30);
-  const [isBatchesLoading, setIsBatchesLoading] = useState(false);
+  const [batchesPage, setBatchesPage] = useState(1);
 
   // =====================
   // TAB 4: AJUSTES STATE
@@ -77,128 +74,159 @@ export const InventoryView: React.FC = () => {
   const [adjMessage, setAdjMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [productBatchesForAdj, setProductBatchesForAdj] = useState<ProductBatch[]>([]);
 
-  // Global error
-  const [error, setError] = useState<string | null>(null);
+  // Cached dependencies (selects)
+  const { data: catsRes } = useQuery({
+    queryKey: ['categories-select'],
+    queryFn: () => api.getCategories({ active: true, per_page: 500 }),
+    staleTime: 2 * 60_000,
+  });
+  const categories = catsRes?.categories ?? [];
 
-  // Load Dependencies
-  useEffect(() => {
-    const loadDependencies = async () => {
-      try {
-        const [cats, brs, prods] = await Promise.all([
-          api.getCategories({ active: true }),
-          api.getBrands({ active: true }),
-          api.getProducts({ active: true }),
-        ]);
-        setCategories(cats.categories);
-        setBrands(brs.brands);
-        setProducts(prods.products);
-      } catch (err: any) {
-        console.error('Error cargando catálogos:', err);
-      }
-    };
-    loadDependencies();
-  }, []);
+  const { data: brsRes } = useQuery({
+    queryKey: ['brands-select'],
+    queryFn: () => api.getBrands({ active: true, per_page: 500 }),
+    staleTime: 2 * 60_000,
+  });
+  const brands = brsRes?.brands ?? [];
 
-  // Fetch Stock Tab
-  const fetchStock = async () => {
-    setIsStockLoading(true);
-    setError(null);
-    try {
-      const [res, prodRes] = await Promise.all([
-        api.getInventory({
-          search: stockSearch,
-          category_id: categoryFilter,
-          brand_id: brandFilter,
-          stock_status: statusFilter,
-        }),
-        api.getProducts({ active: true }),
-      ]);
-      setInventory(res.inventory);
-      setProducts(prodRes.products);
+  const { data: prodsRes } = useQuery({
+    queryKey: ['products-select'],
+    queryFn: () => api.getProducts({ active: true, per_page: 500 }),
+    staleTime: 2 * 60_000,
+  });
+  const products = prodsRes?.products ?? [];
 
-      // Load KPI badges
-      const [lowRes, expRes, expiringRes] = await Promise.all([
-        api.getLowStock(),
-        api.getExpiredBatches(),
-        api.getExpiringBatches(30),
-      ]);
-      setLowStockCount(lowRes.low_stock.length);
-      setExpiredCount(expRes.expired_batches.length);
-      setExpiringCount(expiringRes.expiring_batches.length);
-    } catch (err: any) {
-      setError(err.message || 'Error al cargar stock de inventario');
-    } finally {
-      setIsStockLoading(false);
-    }
-  };
+  // KPI queries
+  const { data: lowStockRes } = useQuery({
+    queryKey: ['low-stock'],
+    queryFn: () => api.getLowStock(),
+  });
+  const { data: expiredKpiRes } = useQuery({
+    queryKey: ['expired-batches-kpi'],
+    queryFn: () => api.getExpiredBatches(),
+  });
+  const { data: expiringKpiRes } = useQuery({
+    queryKey: ['expiring-batches-kpi'],
+    queryFn: () => api.getExpiringBatches(30),
+  });
 
-  useEffect(() => {
-    if (activeTab === 'stock') {
-      fetchStock();
-    }
-  }, [activeTab, stockSearch, categoryFilter, brandFilter, statusFilter]);
+  const lowStockCount = lowStockRes?.low_stock.length ?? 0;
+  const expiredCount = expiredKpiRes?.expired_batches.length ?? 0;
+  const expiringCount = expiringKpiRes?.expiring_batches.length ?? 0;
 
-  // Fetch Kardex Tab
-  const fetchKardex = async () => {
-    setIsKardexLoading(true);
-    setError(null);
-    try {
-      const res = await api.getMovements({
+  // TAB 1: Stock Query (10 por página + caché)
+  const {
+    data: stockRes,
+    isLoading: isStockLoading,
+    isFetching: isStockFetching,
+    error: stockErr,
+    refetch: refetchStock,
+  } = useQuery({
+    queryKey: [
+      'inventory',
+      {
+        page: stockPage,
+        search: debouncedStockSearch,
+        category_id: categoryFilter,
+        brand_id: brandFilter,
+        stock_status: statusFilter,
+      },
+    ],
+    queryFn: () =>
+      api.getInventory({
+        search: debouncedStockSearch,
+        category_id: categoryFilter,
+        brand_id: brandFilter,
+        stock_status: statusFilter,
+        page: stockPage,
+        per_page: 10,
+      }),
+    placeholderData: keepPreviousData,
+  });
+  const inventory = stockRes?.inventory ?? [];
+  const stockPagination = stockRes?.pagination;
+
+  // TAB 2: Kardex Query (10 por página + caché)
+  const {
+    data: kardexRes,
+    isLoading: isKardexLoading,
+    isFetching: isKardexFetching,
+    error: kardexErr,
+    refetch: refetchKardex,
+  } = useQuery({
+    queryKey: [
+      'movements',
+      {
+        page: kardexPage,
+        search: debouncedKardexSearch,
+        product_id: kardexProduct,
+        movement_type: kardexType,
+        date_from: dateFrom,
+        date_to: dateTo,
+      },
+    ],
+    queryFn: () =>
+      api.getMovements({
+        search: debouncedKardexSearch || undefined,
         product_id: kardexProduct ? Number(kardexProduct) : undefined,
         movement_type: kardexType || undefined,
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
-      });
-      setMovements(res.movements);
-    } catch (err: any) {
-      setError(err.message || 'Error al consultar movimientos');
-    } finally {
-      setIsKardexLoading(false);
-    }
-  };
+        page: kardexPage,
+        per_page: 10,
+      }),
+    enabled: activeTab === 'kardex',
+    placeholderData: keepPreviousData,
+  });
+  const movements = kardexRes?.movements ?? [];
+  const kardexPagination = kardexRes?.pagination;
 
-  useEffect(() => {
-    if (activeTab === 'kardex') {
-      fetchKardex();
-    }
-  }, [activeTab, kardexProduct, kardexType, dateFrom, dateTo]);
+  // TAB 3: Batches Query (10 por página + caché)
+  const {
+    data: batchesRes,
+    isLoading: isBatchesLoading,
+    isFetching: isBatchesFetching,
+    error: batchesErr,
+    refetch: refetchBatches,
+  } = useQuery({
+    queryKey: [
+      'batches',
+      {
+        page: batchesPage,
+        search: debouncedBatchSearch,
+        product_id: batchProductFilter,
+        status_filter: batchStatusFilter,
+        days: expiringDays,
+      },
+    ],
+    queryFn: () =>
+      api.getBatches({
+        search: debouncedBatchSearch || undefined,
+        product_id: batchProductFilter ? Number(batchProductFilter) : undefined,
+        with_stock: batchStatusFilter === 'with_stock',
+        status_filter:
+          batchStatusFilter === 'expired' || batchStatusFilter === 'expiring'
+            ? batchStatusFilter
+            : undefined,
+        days: batchStatusFilter === 'expiring' ? expiringDays : undefined,
+        page: batchesPage,
+        per_page: 10,
+      }),
+    enabled: activeTab === 'batches',
+    placeholderData: keepPreviousData,
+  });
+  const batches = batchesRes?.batches ?? [];
+  const batchesPagination = batchesRes?.pagination;
 
-  // Fetch Batches Tab
-  const fetchBatches = async () => {
-    setIsBatchesLoading(true);
-    setError(null);
-    try {
-      let bList: ProductBatch[] = [];
-      if (batchStatusFilter === 'expired') {
-        const res = await api.getExpiredBatches();
-        bList = res.expired_batches;
-      } else if (batchStatusFilter === 'expiring') {
-        const res = await api.getExpiringBatches(expiringDays);
-        bList = res.expiring_batches;
-      } else {
-        const res = await api.getBatches({
-          product_id: batchProductFilter ? Number(batchProductFilter) : undefined,
-          with_stock: batchStatusFilter === 'with_stock',
-        });
-        bList = res.batches;
-      }
-
-      if (batchProductFilter) {
-        bList = bList.filter((b) => b.product_id === Number(batchProductFilter));
-      }
-      setBatches(bList);
-    } catch (err: any) {
-      setError(err.message || 'Error al cargar lotes');
-    } finally {
-      setIsBatchesLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (activeTab === 'batches') {
-      fetchBatches();
-    }
-  }, [activeTab, batchProductFilter, batchStatusFilter, expiringDays]);
+  const activeError =
+    activeTab === 'stock'
+      ? stockErr
+      : activeTab === 'kardex'
+        ? kardexErr
+        : activeTab === 'batches'
+          ? batchesErr
+          : null;
+  const error = activeError ? (activeError as Error).message : null;
 
   const getMainPack = (presentations?: { name: string; quantity_in_base_units: number; active?: boolean; can_be_sold?: boolean }[]) => {
     return (presentations || [])
@@ -276,8 +304,20 @@ export const InventoryView: React.FC = () => {
       setAdjExpirationDate('');
       setAdjNotes('');
       setAdjBatchId('');
-      // Reload stats & products
-      fetchStock();
+      // Reload stats, caches & products
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['movements'] });
+      queryClient.invalidateQueries({ queryKey: ['batches'] });
+      queryClient.invalidateQueries({ queryKey: ['products'] });
+      queryClient.invalidateQueries({ queryKey: ['products-select'] });
+      queryClient.invalidateQueries({ queryKey: ['low-stock'] });
+      queryClient.invalidateQueries({ queryKey: ['expired-batches-kpi'] });
+      queryClient.invalidateQueries({ queryKey: ['expiring-batches-kpi'] });
+      if (adjProductId) {
+        api.getBatches({ product_id: Number(adjProductId), with_stock: true, per_page: 200 }).then((res) => {
+          setProductBatchesForAdj(res.batches);
+        });
+      }
     } catch (err: any) {
       setAdjMessage({ type: 'error', text: err.message || 'Error al registrar ajuste de inventario' });
     } finally {
@@ -368,6 +408,462 @@ export const InventoryView: React.FC = () => {
     }
   };
 
+  const stockColumns = useMemo<ColumnDef<InventoryItem, any>[]>(
+    () => [
+      {
+        accessorKey: 'name',
+        header: 'Producto',
+        cell: ({ row }) => {
+          const item = row.original;
+          return (
+            <div>
+              <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '1.02rem' }}>
+                {item.name}
+              </div>
+              <div style={{ fontSize: '0.84rem', color: '#64748b', marginTop: '2px' }}>
+                {item.category_name || 'Sin Categoría'} &bull; {item.brand_name || 'Genérico'}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'internal_code',
+        header: 'Código',
+        cell: ({ row }) => (
+          <span
+            style={{
+              fontFamily: 'monospace',
+              fontSize: '0.9rem',
+              fontWeight: 600,
+              background: '#f1f5f9',
+              padding: '0.25rem 0.55rem',
+              borderRadius: '6px',
+              color: '#334155',
+            }}
+          >
+            {row.original.internal_code}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'current_stock',
+        header: () => <div style={{ textAlign: 'right' }}>Stock</div>,
+        cell: ({ row }) => {
+          const item = row.original;
+          const itemPresentations =
+            item.presentations && item.presentations.length > 0
+              ? item.presentations
+              : products.find((p) => p.id === item.id)?.presentations;
+          const stockDisplay = formatStockWithPacks(item.current_stock, item.base_unit, itemPresentations);
+          return (
+            <div style={{ textAlign: 'right' }}>
+              <span
+                style={{
+                  fontSize: '1.15rem',
+                  fontWeight: 800,
+                  color:
+                    item.current_stock <= 0
+                      ? '#dc2626'
+                      : item.stock_status === 'bajo'
+                      ? '#d97706'
+                      : '#0f172a',
+                }}
+              >
+                {stockDisplay.detail
+                  ? stockDisplay.primary
+                  : item.current_stock % 1 === 0
+                    ? item.current_stock
+                    : item.current_stock.toFixed(2)}
+              </span>
+              {stockDisplay.detail && (
+                <div style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600 }}>
+                  {stockDisplay.detail}
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'base_unit',
+        header: 'Unidad',
+        cell: ({ row }) => {
+          const item = row.original;
+          const itemPresentations =
+            item.presentations && item.presentations.length > 0
+              ? item.presentations
+              : products.find((p) => p.id === item.id)?.presentations;
+          const mainPack = getMainPack(itemPresentations);
+          if (mainPack) {
+            const packLabel = mainPack.name.split(/\s+x\s+/i)[0].trim() || mainPack.name;
+            return (
+              <div>
+                <div style={{ fontWeight: 700, color: '#0f172a', textTransform: 'capitalize' }}>
+                  {packLabel}
+                </div>
+                <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                  x {mainPack.quantity_in_base_units} {item.base_unit}s
+                </div>
+              </div>
+            );
+          }
+          return (
+            <span style={{ textTransform: 'capitalize', color: '#475569', fontWeight: 600 }}>
+              {item.base_unit}
+            </span>
+          );
+        },
+      },
+      {
+        accessorKey: 'minimum_stock',
+        header: () => <div style={{ textAlign: 'right' }}>Stock Mínimo</div>,
+        cell: ({ row }) => {
+          const item = row.original;
+          const itemPresentations =
+            item.presentations && item.presentations.length > 0
+              ? item.presentations
+              : products.find((p) => p.id === item.id)?.presentations;
+          const mainPack = getMainPack(itemPresentations);
+          if (mainPack && item.minimum_stock >= mainPack.quantity_in_base_units) {
+            const minFmt = formatStockWithPacks(item.minimum_stock, item.base_unit, itemPresentations);
+            return (
+              <div style={{ textAlign: 'right', color: '#475569', fontWeight: 600 }}>
+                <div>{minFmt.primary}</div>
+                {minFmt.detail && <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>{minFmt.detail}</div>}
+              </div>
+            );
+          }
+          return (
+            <div style={{ textAlign: 'right', color: '#475569', fontWeight: 600 }}>
+              {item.minimum_stock}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'stock_status',
+        header: 'Estado',
+        cell: ({ row }) => {
+          const st = row.original.stock_status;
+          return (
+            <>
+              {st === 'normal' && (
+                <span className="badge-status badge-green">
+                  <CheckCircle size={14} /> Disponible
+                </span>
+              )}
+              {st === 'bajo' && (
+                <span className="badge-status badge-yellow">
+                  <AlertTriangle size={14} /> Stock bajo
+                </span>
+              )}
+              {st === 'agotado' && (
+                <span className="badge-status badge-red">
+                  <XCircle size={14} /> Agotado
+                </span>
+              )}
+            </>
+          );
+        },
+      },
+      {
+        id: 'actions',
+        header: () => <div style={{ textAlign: 'right' }}>Acciones</div>,
+        cell: ({ row }) => {
+          const item = row.original;
+          return (
+            <div style={{ textAlign: 'right' }}>
+              <div style={{ display: 'inline-flex', gap: '0.5rem' }}>
+                <button
+                  onClick={() => {
+                    setKardexProduct(String(item.id));
+                    setKardexPage(1);
+                    setActiveTab('kardex');
+                  }}
+                  className="btn-inv-sm"
+                  title="Ver movimientos de este producto"
+                >
+                  <History size={14} />
+                  <span>Movimientos</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setAdjProductId(String(item.id));
+                    setActiveTab('adjustments');
+                  }}
+                  className="btn-inv-sm"
+                  title="Ajustar stock de este producto"
+                >
+                  <SlidersHorizontal size={14} />
+                  <span>Ajustar</span>
+                </button>
+              </div>
+            </div>
+          );
+        },
+      },
+    ],
+    [products]
+  );
+
+  const kardexColumns = useMemo<ColumnDef<InventoryMovement, any>[]>(
+    () => [
+      {
+        accessorKey: 'created_at',
+        header: 'Fecha y Hora',
+        cell: ({ row }) => (
+          <span style={{ fontSize: '0.9rem', color: '#475569', whiteSpace: 'nowrap' }}>
+            {formatDateTimeFriendly(row.original.created_at)}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'product_name',
+        header: 'Producto',
+        cell: ({ row }) => (
+          <div>
+            <div style={{ fontWeight: 700, color: '#0f172a' }}>{row.original.product_name}</div>
+            <div style={{ fontSize: '0.82rem', color: '#64748b', fontFamily: 'monospace' }}>
+              {row.original.product_code}
+            </div>
+          </div>
+        ),
+      },
+      {
+        accessorKey: 'movement_type',
+        header: 'Tipo de movimiento',
+        cell: ({ row }) => {
+          const mov = getFriendlyMovementType(row.original.movement_type);
+          return (
+            <span className={`badge-status ${mov.badgeClass}`}>
+              {mov.icon} {mov.label}
+            </span>
+          );
+        },
+      },
+      {
+        accessorKey: 'quantity',
+        header: () => <div style={{ textAlign: 'right' }}>Cantidad</div>,
+        cell: ({ row }) => {
+          const m = row.original;
+          const mov = getFriendlyMovementType(m.movement_type);
+          const prod = products.find((p) => p.id === m.product_id);
+          const qtyFmt = formatStockWithPacks(m.quantity, m.base_unit, prod?.presentations);
+          return (
+            <div style={{ textAlign: 'right' }}>
+              <span
+                style={{
+                  fontWeight: 800,
+                  fontSize: '1.05rem',
+                  color: mov.isEntry ? '#16a34a' : '#ea580c',
+                }}
+              >
+                {mov.isEntry ? '+' : '-'}{qtyFmt.primary}
+              </span>
+              {qtyFmt.detail && (
+                <div style={{ fontSize: '0.78rem', color: '#64748b' }}>{qtyFmt.detail}</div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'balance',
+        header: () => <div style={{ textAlign: 'right' }}>Saldo</div>,
+        cell: ({ row }) => {
+          const m = row.original;
+          const prod = products.find((p) => p.id === m.product_id);
+          const balFmt = formatStockWithPacks(m.balance, m.base_unit, prod?.presentations);
+          return (
+            <div style={{ textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>
+              {balFmt.detail ? (
+                <div>
+                  <div>{balFmt.primary}</div>
+                  <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500 }}>
+                    {balFmt.detail}
+                  </div>
+                </div>
+              ) : (
+                m.balance % 1 === 0 ? m.balance : m.balance.toFixed(2)
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'batch_number',
+        header: 'Lote',
+        cell: ({ row }) =>
+          row.original.batch_number ? (
+            <span
+              style={{
+                fontFamily: 'monospace',
+                background: '#f1f5f9',
+                padding: '0.2rem 0.5rem',
+                borderRadius: '6px',
+                fontSize: '0.88rem',
+                color: '#334155',
+              }}
+            >
+              {row.original.batch_number}
+            </span>
+          ) : (
+            <span style={{ color: '#94a3b8' }}>-</span>
+          ),
+      },
+      {
+        accessorKey: 'user_name',
+        header: 'Usuario',
+        cell: ({ row }) => (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', color: '#475569', fontSize: '0.92rem' }}>
+            <UserIcon size={14} className="text-slate-400" />
+            <span>{row.original.user_name || 'Administrador'}</span>
+          </div>
+        ),
+      },
+      {
+        accessorKey: 'notes',
+        header: 'Motivo / Referencia',
+        cell: ({ row }) => (
+          <span style={{ color: '#64748b', fontSize: '0.88rem' }}>
+            {row.original.notes || row.original.reference_type || '-'}
+          </span>
+        ),
+      },
+    ],
+    [products]
+  );
+
+  const batchColumns = useMemo<ColumnDef<ProductBatch, any>[]>(
+    () => [
+      {
+        accessorKey: 'product_name',
+        header: 'Producto',
+        cell: ({ row }) => (
+          <div>
+            <div style={{ fontWeight: 700, color: '#0f172a' }}>{row.original.product_name}</div>
+            <div style={{ fontSize: '0.84rem', color: '#64748b', fontFamily: 'monospace' }}>
+              {row.original.product_code}
+            </div>
+          </div>
+        ),
+      },
+      {
+        accessorKey: 'batch_number',
+        header: 'Lote',
+        cell: ({ row }) => (
+          <span
+            style={{
+              fontFamily: 'monospace',
+              fontWeight: 700,
+              background: '#eff6ff',
+              color: '#1d4ed8',
+              padding: '0.25rem 0.6rem',
+              borderRadius: '6px',
+              fontSize: '0.92rem',
+            }}
+          >
+            {row.original.batch_number}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'expiration_date',
+        header: 'Fecha de vencimiento',
+        cell: ({ row }) => (
+          <span style={{ fontWeight: 600, color: '#1e293b' }}>
+            {formatDateFriendly(row.original.expiration_date)}
+          </span>
+        ),
+      },
+      {
+        id: 'days_remaining',
+        header: () => <div style={{ textAlign: 'right' }}>Días restantes</div>,
+        cell: ({ row }) => {
+          const b = row.original;
+          const days = b.days_remaining !== undefined ? b.days_remaining : b.days_until_expiration;
+          const isExp = days !== undefined && days !== null && days < 0;
+          const isSoon = days !== undefined && days !== null && days >= 0 && days <= 30;
+          return (
+            <div style={{ textAlign: 'right' }}>
+              {days !== undefined && days !== null ? (
+                isExp ? (
+                  <span style={{ color: '#dc2626', fontWeight: 700 }}>
+                    Vencido hace {Math.abs(days)} días
+                  </span>
+                ) : isSoon ? (
+                  <span style={{ color: '#ea580c', fontWeight: 700 }}>
+                    {days} días restantes
+                  </span>
+                ) : (
+                  <span style={{ color: '#15803d', fontWeight: 600 }}>{days} días</span>
+                )
+              ) : (
+                <span style={{ color: '#94a3b8' }}>-</span>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'quantity',
+        header: () => <div style={{ textAlign: 'right' }}>Stock</div>,
+        cell: ({ row }) => {
+          const b = row.original;
+          const prod = products.find((p) => p.id === b.product_id);
+          const batchFmt = formatStockWithPacks(
+            b.quantity,
+            b.base_unit || prod?.base_unit || 'unidad',
+            prod?.presentations
+          );
+          return (
+            <div style={{ textAlign: 'right' }}>
+              <span style={{ fontSize: '1.08rem', fontWeight: 800, color: '#0f172a' }}>
+                {batchFmt.primary}
+              </span>
+              {batchFmt.detail && (
+                <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>
+                  {batchFmt.detail}
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        id: 'status',
+        header: 'Estado',
+        cell: ({ row }) => {
+          const b = row.original;
+          const days = b.days_remaining !== undefined ? b.days_remaining : b.days_until_expiration;
+          const isExp = days !== undefined && days !== null && days < 0;
+          const isSoon = days !== undefined && days !== null && days >= 0 && days <= 30;
+          return (
+            <>
+              {b.quantity <= 0 ? (
+                <span className="badge-status badge-gray">Sin stock</span>
+              ) : isExp ? (
+                <span className="badge-status badge-red">
+                  <ShieldAlert size={14} /> Vencido
+                </span>
+              ) : isSoon ? (
+                <span className="badge-status badge-orange">
+                  <Clock size={14} /> Próximo a vencer
+                </span>
+              ) : (
+                <span className="badge-status badge-green">
+                  <CheckCircle size={14} /> Vigente
+                </span>
+              )}
+            </>
+          );
+        },
+      },
+    ],
+    [products]
+  );
+
   return (
     <div className="inv-view-container">
       {/* 1. ENCABEZADO */}
@@ -386,6 +882,7 @@ export const InventoryView: React.FC = () => {
           onClick={() => {
             setActiveTab('stock');
             setStatusFilter('');
+            setStockPage(1);
           }}
           title="Ver todos los productos en stock"
         >
@@ -397,7 +894,7 @@ export const InventoryView: React.FC = () => {
               )}
             </span>
             <span className="inv-kpi-number" style={{ color: '#1d4ed8' }}>
-              {inventory.length}
+              {products.length || stockPagination?.total_count || 0}
             </span>
             <span className="inv-kpi-subtext">Ver todos los productos</span>
           </div>
@@ -412,6 +909,7 @@ export const InventoryView: React.FC = () => {
           onClick={() => {
             setActiveTab('stock');
             setStatusFilter('bajo');
+            setStockPage(1);
           }}
           title="Filtrar productos con stock bajo"
         >
@@ -441,6 +939,7 @@ export const InventoryView: React.FC = () => {
           onClick={() => {
             setActiveTab('batches');
             setBatchStatusFilter('expired');
+            setBatchesPage(1);
           }}
           title="Ver lotes vencidos"
         >
@@ -470,6 +969,7 @@ export const InventoryView: React.FC = () => {
           onClick={() => {
             setActiveTab('batches');
             setBatchStatusFilter('expiring');
+            setBatchesPage(1);
           }}
           title="Ver lotes próximos a vencer"
         >
@@ -556,9 +1056,12 @@ export const InventoryView: React.FC = () => {
               <input
                 type="text"
                 className="inv-input"
-                placeholder="Buscar producto por nombre o código..."
+                placeholder="Buscar por nombre, código, barras, categoría o marca..."
                 value={stockSearch}
-                onChange={(e) => setStockSearch(e.target.value)}
+                onChange={(e) => {
+                  setStockSearch(e.target.value);
+                  setStockPage(1);
+                }}
               />
             </div>
 
@@ -567,7 +1070,10 @@ export const InventoryView: React.FC = () => {
               <select
                 className="inv-select"
                 value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  setStockPage(1);
+                }}
               >
                 <option value="">Todas las categorías</option>
                 {categories.map((c) => (
@@ -580,7 +1086,10 @@ export const InventoryView: React.FC = () => {
               <select
                 className="inv-select"
                 value={brandFilter}
-                onChange={(e) => setBrandFilter(e.target.value)}
+                onChange={(e) => {
+                  setBrandFilter(e.target.value);
+                  setStockPage(1);
+                }}
               >
                 <option value="">Todas las marcas</option>
                 {brands.map((b) => (
@@ -593,7 +1102,10 @@ export const InventoryView: React.FC = () => {
               <select
                 className="inv-select"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setStockPage(1);
+                }}
               >
                 <option value="">Todos los estados</option>
                 <option value="normal">🟢 Disponible</option>
@@ -602,209 +1114,30 @@ export const InventoryView: React.FC = () => {
               </select>
 
               <button
-                onClick={fetchStock}
+                onClick={() => refetchStock()}
                 className="btn-inv-outline btn-inv-lg"
                 title="Actualizar stock"
               >
-                <RefreshCw size={18} className={isStockLoading ? 'animate-spin' : ''} />
+                <RefreshCw size={18} className={isStockFetching ? 'animate-spin' : ''} />
                 <span>Actualizar</span>
               </button>
             </div>
           </div>
 
-          {/* Tabla de Stock */}
-          <div className="inv-table-wrap">
-            <table className="inv-table">
-              <thead>
-                <tr>
-                  <th>Producto</th>
-                  <th>Código</th>
-                  <th style={{ textAlign: 'right' }}>Stock</th>
-                  <th>Unidad</th>
-                  <th style={{ textAlign: 'right' }}>Stock Mínimo</th>
-                  <th>Estado</th>
-                  <th style={{ textAlign: 'right' }}>Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {isStockLoading ? (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
-                      Cargando stock de productos...
-                    </td>
-                  </tr>
-                ) : inventory.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
-                      No se encontraron productos con los filtros seleccionados.
-                    </td>
-                  </tr>
-                ) : (
-                  inventory.map((item) => (
-                    <tr key={item.id}>
-                      {/* Producto */}
-                      <td>
-                        <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '1.02rem' }}>
-                          {item.name}
-                        </div>
-                        <div style={{ fontSize: '0.84rem', color: '#64748b', marginTop: '2px' }}>
-                          {item.category_name || 'Sin Categoría'} &bull; {item.brand_name || 'Genérico'}
-                        </div>
-                      </td>
-
-                      {/* Código */}
-                      <td>
-                        <span
-                          style={{
-                            fontFamily: 'monospace',
-                            fontSize: '0.9rem',
-                            fontWeight: 600,
-                            background: '#f1f5f9',
-                            padding: '0.25rem 0.55rem',
-                            borderRadius: '6px',
-                            color: '#334155',
-                          }}
-                        >
-                          {item.internal_code}
-                        </span>
-                      </td>
-
-                      {/* Stock Actual */}
-                      <td style={{ textAlign: 'right' }}>
-                        {(() => {
-                          const itemPresentations =
-                            item.presentations && item.presentations.length > 0
-                              ? item.presentations
-                              : products.find((p) => p.id === item.id)?.presentations;
-                          const stockDisplay = formatStockWithPacks(item.current_stock, item.base_unit, itemPresentations);
-                          return (
-                            <div>
-                              <span
-                                style={{
-                                  fontSize: '1.15rem',
-                                  fontWeight: 800,
-                                  color:
-                                    item.current_stock <= 0
-                                      ? '#dc2626'
-                                      : item.stock_status === 'bajo'
-                                      ? '#d97706'
-                                      : '#0f172a',
-                                }}
-                              >
-                                {stockDisplay.detail ? stockDisplay.primary : (item.current_stock % 1 === 0 ? item.current_stock : item.current_stock.toFixed(2))}
-                              </span>
-                              {stockDisplay.detail && (
-                                <div style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600 }}>
-                                  {stockDisplay.detail}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </td>
-
-                      {/* Unidad */}
-                      <td>
-                        {(() => {
-                          const itemPresentations =
-                            item.presentations && item.presentations.length > 0
-                              ? item.presentations
-                              : products.find((p) => p.id === item.id)?.presentations;
-                          const mainPack = getMainPack(itemPresentations);
-                          if (mainPack) {
-                            const packLabel = mainPack.name.split(/\s+x\s+/i)[0].trim() || mainPack.name;
-                            return (
-                              <div>
-                                <div style={{ fontWeight: 700, color: '#0f172a', textTransform: 'capitalize' }}>
-                                  {packLabel}
-                                </div>
-                                <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
-                                  x {mainPack.quantity_in_base_units} {item.base_unit}s
-                                </div>
-                              </div>
-                            );
-                          }
-                          return (
-                            <span style={{ textTransform: 'capitalize', color: '#475569', fontWeight: 600 }}>
-                              {item.base_unit}
-                            </span>
-                          );
-                        })()}
-                      </td>
-
-                      {/* Stock Mínimo */}
-                      <td style={{ textAlign: 'right', color: '#475569', fontWeight: 600 }}>
-                        {(() => {
-                          const itemPresentations =
-                            item.presentations && item.presentations.length > 0
-                              ? item.presentations
-                              : products.find((p) => p.id === item.id)?.presentations;
-                          const mainPack = getMainPack(itemPresentations);
-                          if (mainPack && item.minimum_stock >= mainPack.quantity_in_base_units) {
-                            const minFmt = formatStockWithPacks(item.minimum_stock, item.base_unit, itemPresentations);
-                            return (
-                              <div>
-                                <div>{minFmt.primary}</div>
-                                {minFmt.detail && <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>{minFmt.detail}</div>}
-                              </div>
-                            );
-                          }
-                          return item.minimum_stock;
-                        })()}
-                      </td>
-
-                      {/* Estado */}
-                      <td>
-                        {item.stock_status === 'normal' && (
-                          <span className="badge-status badge-green">
-                            <CheckCircle size={14} /> Disponible
-                          </span>
-                        )}
-                        {item.stock_status === 'bajo' && (
-                          <span className="badge-status badge-yellow">
-                            <AlertTriangle size={14} /> Stock bajo
-                          </span>
-                        )}
-                        {item.stock_status === 'agotado' && (
-                          <span className="badge-status badge-red">
-                            <XCircle size={14} /> Agotado
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Acciones */}
-                      <td style={{ textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: '0.5rem' }}>
-                          <button
-                            onClick={() => {
-                              setKardexProduct(String(item.id));
-                              setActiveTab('kardex');
-                            }}
-                            className="btn-inv-sm"
-                            title="Ver movimientos de este producto"
-                          >
-                            <History size={14} />
-                            <span>Movimientos</span>
-                          </button>
-                          <button
-                            onClick={() => {
-                              setAdjProductId(String(item.id));
-                              setActiveTab('adjustments');
-                            }}
-                            className="btn-inv-sm"
-                            title="Ajustar stock de este producto"
-                          >
-                            <SlidersHorizontal size={14} />
-                            <span>Ajustar</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+          {/* Tabla de Stock con TanStack Table + Paginación 10 en 10 */}
+          <DataTable
+            data={inventory}
+            columns={stockColumns}
+            isLoading={isStockLoading}
+            emptyMessage="No se encontraron productos con los filtros seleccionados."
+          />
+          <PaginationControls
+            pagination={stockPagination}
+            currentCount={inventory.length}
+            itemLabel="productos"
+            isFetching={isStockFetching}
+            onPageChange={setStockPage}
+          />
         </div>
       )}
 
@@ -821,12 +1154,29 @@ export const InventoryView: React.FC = () => {
           </div>
 
           <div className="inv-filter-bar">
+            <div className="inv-search-wrap">
+              <Search size={20} />
+              <input
+                type="text"
+                className="inv-input"
+                placeholder="Buscar por producto, lote, usuario o motivo..."
+                value={kardexSearch}
+                onChange={(e) => {
+                  setKardexSearch(e.target.value);
+                  setKardexPage(1);
+                }}
+              />
+            </div>
+
             <div className="inv-filter-group" style={{ flex: 1 }}>
               <select
                 className="inv-select"
-                style={{ flex: 1, minWidth: '220px' }}
+                style={{ flex: 1, minWidth: '200px' }}
                 value={kardexProduct}
-                onChange={(e) => setKardexProduct(e.target.value)}
+                onChange={(e) => {
+                  setKardexProduct(e.target.value);
+                  setKardexPage(1);
+                }}
               >
                 <option value="">Todos los productos</option>
                 {products.map((p) => (
@@ -839,7 +1189,10 @@ export const InventoryView: React.FC = () => {
               <select
                 className="inv-select"
                 value={kardexType}
-                onChange={(e) => setKardexType(e.target.value)}
+                onChange={(e) => {
+                  setKardexType(e.target.value);
+                  setKardexPage(1);
+                }}
               >
                 <option value="">Todos los tipos de movimiento</option>
                 <option value="purchase_entry">Entrada por compra</option>
@@ -855,7 +1208,10 @@ export const InventoryView: React.FC = () => {
                   className="inv-input"
                   style={{ width: 'auto', padding: '0.6rem 0.9rem' }}
                   value={dateFrom}
-                  onChange={(e) => setDateFrom(e.target.value)}
+                  onChange={(e) => {
+                    setDateFrom(e.target.value);
+                    setKardexPage(1);
+                  }}
                 />
               </div>
 
@@ -866,150 +1222,33 @@ export const InventoryView: React.FC = () => {
                   className="inv-input"
                   style={{ width: 'auto', padding: '0.6rem 0.9rem' }}
                   value={dateTo}
-                  onChange={(e) => setDateTo(e.target.value)}
+                  onChange={(e) => {
+                    setDateTo(e.target.value);
+                    setKardexPage(1);
+                  }}
                 />
               </div>
 
-              <button onClick={fetchKardex} className="btn-inv-outline btn-inv-lg" title="Actualizar">
-                <RefreshCw size={18} className={isKardexLoading ? 'animate-spin' : ''} />
-                <span>Buscar</span>
+              <button onClick={() => refetchKardex()} className="btn-inv-outline btn-inv-lg" title="Actualizar">
+                <RefreshCw size={18} className={isKardexFetching ? 'animate-spin' : ''} />
+                <span>Actualizar</span>
               </button>
             </div>
           </div>
 
-          <div className="inv-table-wrap">
-            <table className="inv-table">
-              <thead>
-                <tr>
-                  <th>Fecha y Hora</th>
-                  <th>Producto</th>
-                  <th>Tipo de movimiento</th>
-                  <th style={{ textAlign: 'right' }}>Cantidad</th>
-                  <th style={{ textAlign: 'right' }}>Saldo</th>
-                  <th>Lote</th>
-                  <th>Usuario</th>
-                  <th>Motivo / Referencia</th>
-                </tr>
-              </thead>
-              <tbody>
-                {isKardexLoading ? (
-                  <tr>
-                    <td colSpan={8} style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
-                      Cargando movimientos de inventario...
-                    </td>
-                  </tr>
-                ) : movements.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
-                      No se encontraron movimientos con los filtros seleccionados.
-                    </td>
-                  </tr>
-                ) : (
-                  movements.map((m) => {
-                    const mov = getFriendlyMovementType(m.movement_type);
-                    return (
-                      <tr key={m.id}>
-                        {/* Fecha */}
-                        <td style={{ fontSize: '0.9rem', color: '#475569', whiteSpace: 'nowrap' }}>
-                          {formatDateTimeFriendly(m.created_at)}
-                        </td>
-
-                        {/* Producto */}
-                        <td>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{m.product_name}</div>
-                          <div style={{ fontSize: '0.82rem', color: '#64748b', fontFamily: 'monospace' }}>
-                            {m.product_code}
-                          </div>
-                        </td>
-
-                        {/* Tipo de movimiento */}
-                        <td>
-                          <span className={`badge-status ${mov.badgeClass}`}>
-                            {mov.icon} {mov.label}
-                          </span>
-                        </td>
-
-                        {/* Cantidad */}
-                        <td style={{ textAlign: 'right' }}>
-                          {(() => {
-                            const prod = products.find((p) => p.id === m.product_id);
-                            const qtyFmt = formatStockWithPacks(m.quantity, m.base_unit, prod?.presentations);
-                            return (
-                              <div>
-                                <span
-                                  style={{
-                                    fontWeight: 800,
-                                    fontSize: '1.05rem',
-                                    color: mov.isEntry ? '#16a34a' : '#ea580c',
-                                  }}
-                                >
-                                  {mov.isEntry ? '+' : '-'}{qtyFmt.primary}
-                                </span>
-                                {qtyFmt.detail && (
-                                  <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                                    {qtyFmt.detail}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })()}
-                        </td>
-
-                        {/* Saldo */}
-                        <td style={{ textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>
-                          {(() => {
-                            const prod = products.find((p) => p.id === m.product_id);
-                            const balFmt = formatStockWithPacks(m.balance, m.base_unit, prod?.presentations);
-                            return balFmt.detail ? (
-                              <div>
-                                <div>{balFmt.primary}</div>
-                                <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500 }}>{balFmt.detail}</div>
-                              </div>
-                            ) : (
-                              m.balance % 1 === 0 ? m.balance : m.balance.toFixed(2)
-                            );
-                          })()}
-                        </td>
-
-                        {/* Lote */}
-                        <td>
-                          {m.batch_number ? (
-                            <span
-                              style={{
-                                fontFamily: 'monospace',
-                                background: '#f1f5f9',
-                                padding: '0.2rem 0.5rem',
-                                borderRadius: '6px',
-                                fontSize: '0.88rem',
-                                color: '#334155',
-                              }}
-                            >
-                              {m.batch_number}
-                            </span>
-                          ) : (
-                            <span style={{ color: '#94a3b8' }}>-</span>
-                          )}
-                        </td>
-
-                        {/* Usuario */}
-                        <td style={{ color: '#475569', fontSize: '0.92rem' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                            <UserIcon size={14} className="text-slate-400" />
-                            <span>{m.user_name || 'Administrador'}</span>
-                          </div>
-                        </td>
-
-                        {/* Observación / Detalle */}
-                        <td style={{ color: '#64748b', fontSize: '0.88rem', maxWidth: '280px' }}>
-                          {m.notes || m.reference_type || '-'}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            data={movements}
+            columns={kardexColumns}
+            isLoading={isKardexLoading}
+            emptyMessage="No se encontraron movimientos con los filtros seleccionados."
+          />
+          <PaginationControls
+            pagination={kardexPagination}
+            currentCount={movements.length}
+            itemLabel="movimientos"
+            isFetching={isKardexFetching}
+            onPageChange={setKardexPage}
+          />
         </div>
       )}
 
@@ -1026,12 +1265,29 @@ export const InventoryView: React.FC = () => {
           </div>
 
           <div className="inv-filter-bar">
+            <div className="inv-search-wrap">
+              <Search size={20} />
+              <input
+                type="text"
+                className="inv-input"
+                placeholder="Buscar por producto, código o número de lote..."
+                value={batchSearch}
+                onChange={(e) => {
+                  setBatchSearch(e.target.value);
+                  setBatchesPage(1);
+                }}
+              />
+            </div>
+
             <div className="inv-filter-group" style={{ flex: 1 }}>
               <select
                 className="inv-select"
-                style={{ flex: 1, minWidth: '220px' }}
+                style={{ flex: 1, minWidth: '200px' }}
                 value={batchProductFilter}
-                onChange={(e) => setBatchProductFilter(e.target.value)}
+                onChange={(e) => {
+                  setBatchProductFilter(e.target.value);
+                  setBatchesPage(1);
+                }}
               >
                 <option value="">Todos los productos</option>
                 {products.map((p) => (
@@ -1044,7 +1300,10 @@ export const InventoryView: React.FC = () => {
               <select
                 className="inv-select"
                 value={batchStatusFilter}
-                onChange={(e) => setBatchStatusFilter(e.target.value)}
+                onChange={(e) => {
+                  setBatchStatusFilter(e.target.value);
+                  setBatchesPage(1);
+                }}
               >
                 <option value="all">Todos los lotes</option>
                 <option value="expiring">Próximos a vencer</option>
@@ -1060,7 +1319,10 @@ export const InventoryView: React.FC = () => {
                   <select
                     className="inv-select"
                     value={expiringDays}
-                    onChange={(e) => setExpiringDays(Number(e.target.value))}
+                    onChange={(e) => {
+                      setExpiringDays(Number(e.target.value));
+                      setBatchesPage(1);
+                    }}
                   >
                     <option value={15}>15 días</option>
                     <option value={30}>30 días</option>
@@ -1071,142 +1333,26 @@ export const InventoryView: React.FC = () => {
                 </div>
               )}
 
-              <button onClick={fetchBatches} className="btn-inv-outline btn-inv-lg" title="Actualizar lotes">
-                <RefreshCw size={18} className={isBatchesLoading ? 'animate-spin' : ''} />
+              <button onClick={() => refetchBatches()} className="btn-inv-outline btn-inv-lg" title="Actualizar lotes">
+                <RefreshCw size={18} className={isBatchesFetching ? 'animate-spin' : ''} />
                 <span>Actualizar</span>
               </button>
             </div>
           </div>
 
-          <div className="inv-table-wrap">
-            <table className="inv-table">
-              <thead>
-                <tr>
-                  <th>Producto</th>
-                  <th>Lote</th>
-                  <th>Fecha de vencimiento</th>
-                  <th style={{ textAlign: 'right' }}>Días restantes</th>
-                  <th style={{ textAlign: 'right' }}>Stock</th>
-                  <th>Estado</th>
-                </tr>
-              </thead>
-              <tbody>
-                {isBatchesLoading ? (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
-                      Consultando lotes y fechas de vencimiento...
-                    </td>
-                  </tr>
-                ) : batches.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: '3rem', color: '#64748b' }}>
-                      No se encontraron lotes para el filtro seleccionado.
-                    </td>
-                  </tr>
-                ) : (
-                  batches.map((b) => {
-                    const days = b.days_remaining !== undefined ? b.days_remaining : b.days_until_expiration;
-                    const isExp = days !== undefined && days !== null && days < 0;
-                    const isSoon = days !== undefined && days !== null && days >= 0 && days <= 30;
-
-                    return (
-                      <tr key={b.id}>
-                        {/* Producto */}
-                        <td>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{b.product_name}</div>
-                          <div style={{ fontSize: '0.84rem', color: '#64748b', fontFamily: 'monospace' }}>
-                            {b.product_code}
-                          </div>
-                        </td>
-
-                        {/* Lote */}
-                        <td>
-                          <span
-                            style={{
-                              fontFamily: 'monospace',
-                              fontWeight: 700,
-                              background: '#eff6ff',
-                              color: '#1d4ed8',
-                              padding: '0.25rem 0.6rem',
-                              borderRadius: '6px',
-                              fontSize: '0.92rem',
-                            }}
-                          >
-                            {b.batch_number}
-                          </span>
-                        </td>
-
-                        {/* Fecha de vencimiento (amigable DD/MM/YYYY) */}
-                        <td style={{ fontWeight: 600, color: '#1e293b' }}>
-                          {formatDateFriendly(b.expiration_date)}
-                        </td>
-
-                        {/* Días restantes */}
-                        <td style={{ textAlign: 'right' }}>
-                          {days !== undefined && days !== null ? (
-                            isExp ? (
-                              <span style={{ color: '#dc2626', fontWeight: 700 }}>
-                                Vencido hace {Math.abs(days)} días
-                              </span>
-                            ) : isSoon ? (
-                              <span style={{ color: '#ea580c', fontWeight: 700 }}>
-                                {days} días restantes
-                              </span>
-                            ) : (
-                              <span style={{ color: '#15803d', fontWeight: 600 }}>
-                                {days} días
-                              </span>
-                            )
-                          ) : (
-                            <span style={{ color: '#94a3b8' }}>-</span>
-                          )}
-                        </td>
-
-                        {/* Stock */}
-                        <td style={{ textAlign: 'right' }}>
-                          {(() => {
-                            const prod = products.find((p) => p.id === b.product_id);
-                            const batchFmt = formatStockWithPacks(b.quantity, b.base_unit || prod?.base_unit || 'unidad', prod?.presentations);
-                            return (
-                              <div>
-                                <span style={{ fontSize: '1.08rem', fontWeight: 800, color: '#0f172a' }}>
-                                  {batchFmt.primary}
-                                </span>
-                                {batchFmt.detail && (
-                                  <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>
-                                    {batchFmt.detail}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })()}
-                        </td>
-
-                        {/* Estado */}
-                        <td>
-                          {b.quantity <= 0 ? (
-                            <span className="badge-status badge-gray">Sin stock</span>
-                          ) : isExp ? (
-                            <span className="badge-status badge-red">
-                              <ShieldAlert size={14} /> Vencido
-                            </span>
-                          ) : isSoon ? (
-                            <span className="badge-status badge-orange">
-                              <Clock size={14} /> Próximo a vencer
-                            </span>
-                          ) : (
-                            <span className="badge-status badge-green">
-                              <CheckCircle size={14} /> Vigente
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            data={batches}
+            columns={batchColumns}
+            isLoading={isBatchesLoading}
+            emptyMessage="No se encontraron lotes para el filtro seleccionado."
+          />
+          <PaginationControls
+            pagination={batchesPagination}
+            currentCount={batches.length}
+            itemLabel="lotes"
+            isFetching={isBatchesFetching}
+            onPageChange={setBatchesPage}
+          />
         </div>
       )}
 

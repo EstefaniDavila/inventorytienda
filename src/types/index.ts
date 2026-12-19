@@ -334,6 +334,13 @@ export interface DniLookupResponse {
   message?: string;
 }
 
+export interface PaginationMeta {
+  current_page: number;
+  per_page: number;
+  total_count: number;
+  total_pages: number;
+}
+
 export interface Expense {
   id: number;
   description: string;
@@ -358,6 +365,20 @@ export interface PurchaseExpense {
   created_at: string;
 }
 
+export interface UnifiedExpenseItem {
+  id: number;
+  kind: 'operational' | 'purchase';
+  description: string;
+  category: string;
+  amount: number;
+  expense_date: string;
+  payment_method?: 'cash' | 'yape_plin' | 'card' | 'transfer';
+  document_label?: string | null;
+  notes?: string | null;
+  user_name?: string | null;
+  created_at: string;
+}
+
 export interface ExpenseSummary {
   today_operational: number;
   today_purchases: number;
@@ -365,6 +386,26 @@ export interface ExpenseSummary {
   month_operational: number;
   month_purchases: number;
   month_total: number;
+  filtered_operational?: number;
+  filtered_purchases?: number;
+  filtered_total?: number;
+}
+
+export interface DailyExpenseBreakdown {
+  date: string;
+  operational: number;
+  purchases: number;
+  total: number;
+}
+
+export interface PaginatedExpensesResponse {
+  items?: UnifiedExpenseItem[];
+  expenses?: Expense[];
+  purchases?: PurchaseExpense[];
+  pagination?: PaginationMeta;
+  category_totals?: Record<string, number>;
+  daily_totals?: DailyExpenseBreakdown[];
+  summary: ExpenseSummary;
 }
 
 export interface CreateExpensePayload {

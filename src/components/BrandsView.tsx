@@ -1,6 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { Brand } from '../types';
+import { useDebounce } from '../hooks/useDebounce';
+import { DataTable, type DataTableColumnDef as ColumnDef } from './DataTable';
+import { PaginationControls } from './PaginationControls';
 import {
   Plus,
   Search,
@@ -13,11 +17,11 @@ import {
 } from 'lucide-react';
 
 export const BrandsView: React.FC = () => {
-  const [brands, setBrands] = useState<Brand[]>([]);
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -30,23 +34,29 @@ export const BrandsView: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  const fetchBrands = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const activeParam = activeFilter === 'all' ? undefined : activeFilter === 'active';
-      const res = await api.getBrands({ search, active: activeParam });
-      setBrands(res.brands);
-    } catch (err: any) {
-      setError(err.message || 'Error al cargar marcas');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const activeParam = activeFilter === 'all' ? undefined : activeFilter === 'active';
 
-  useEffect(() => {
-    fetchBrands();
-  }, [search, activeFilter]);
+  const {
+    data,
+    isLoading,
+    isFetching,
+    error: queryError,
+    refetch,
+  } = useQuery({
+    queryKey: ['brands', { page, search: debouncedSearch, active: activeFilter }],
+    queryFn: () => api.getBrands({ search: debouncedSearch, active: activeParam, page, per_page: 10 }),
+    placeholderData: keepPreviousData,
+  });
+
+  const brands = data?.brands ?? [];
+  const pagination = data?.pagination;
+  const error = queryError ? (queryError as Error).message : null;
+
+  const invalidateBrands = () => {
+    queryClient.invalidateQueries({ queryKey: ['brands'] });
+    queryClient.invalidateQueries({ queryKey: ['brands-select'] });
+    queryClient.invalidateQueries({ queryKey: ['products'] });
+  };
 
   const handleOpenCreate = () => {
     setEditingBrand(null);
@@ -82,7 +92,7 @@ export const BrandsView: React.FC = () => {
         await api.createBrand(formData);
       }
       setIsModalOpen(false);
-      fetchBrands();
+      invalidateBrands();
     } catch (err: any) {
       setFormError(err.message || 'Error al guardar la marca');
     } finally {
@@ -102,11 +112,102 @@ export const BrandsView: React.FC = () => {
       } else {
         await api.updateBrand(brand.id, { active: true });
       }
-      fetchBrands();
+      invalidateBrands();
     } catch (err: any) {
       alert(err.message || 'Error al actualizar estado de la marca');
     }
   };
+
+  const columns = useMemo<ColumnDef<Brand, any>[]>(
+    () => [
+      {
+        accessorKey: 'id',
+        header: 'ID',
+        cell: ({ row }) => (
+          <span className="font-mono text-sm" style={{ color: '#64748b' }}>
+            #{row.original.id}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'name',
+        header: 'Nombre de Marca',
+        cell: ({ row }) => (
+          <span style={{ fontWeight: 700, color: '#0f172a', fontSize: '1rem' }}>
+            {row.original.name}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'description',
+        header: 'Descripción / Procedencia',
+        cell: ({ row }) => (
+          <span style={{ color: '#475569' }}>{row.original.description || '—'}</span>
+        ),
+      },
+      {
+        accessorKey: 'products_count',
+        header: 'Productos Asociados',
+        cell: ({ row }) => (
+          <span
+            className="badge-pill badge-green"
+            style={{ background: '#eff6ff', color: '#2563eb', border: '1px solid #bfdbfe' }}
+          >
+            {row.original.products_count ?? 0} productos
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'active',
+        header: 'Estado',
+        cell: ({ row }) =>
+          row.original.active ? (
+            <span className="badge-pill badge-green">Activa</span>
+          ) : (
+            <span className="badge-pill badge-red">Inactiva</span>
+          ),
+      },
+      {
+        id: 'actions',
+        header: () => <div style={{ textAlign: 'right' }}>Acciones</div>,
+        cell: ({ row }) => {
+          const b = row.original;
+          return (
+            <div style={{ textAlign: 'right' }}>
+              <div className="prod-action-btn-row">
+                <button
+                  onClick={() => handleOpenEdit(b)}
+                  className="btn-tbl-edit"
+                  title="Editar marca"
+                >
+                  <Edit2 size={14} />
+                  <span>Editar</span>
+                </button>
+                <button
+                  onClick={() => handleToggleActive(b)}
+                  className={b.active ? 'btn-tbl-deact' : 'btn-tbl-act'}
+                  title={b.active ? 'Desactivar marca' : 'Activar marca'}
+                >
+                  {b.active ? (
+                    <>
+                      <XCircle size={14} />
+                      <span>Desactivar</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle size={14} />
+                      <span>Activar</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          );
+        },
+      },
+    ],
+    []
+  );
 
   return (
     <div className="catalog-container">
@@ -136,7 +237,10 @@ export const BrandsView: React.FC = () => {
             type="text"
             placeholder="Buscar por marca o laboratorio..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
           />
         </div>
 
@@ -145,32 +249,41 @@ export const BrandsView: React.FC = () => {
             <button
               type="button"
               className={`filter-pill-btn ${activeFilter === 'all' ? 'active' : ''}`}
-              onClick={() => setActiveFilter('all')}
+              onClick={() => {
+                setActiveFilter('all');
+                setPage(1);
+              }}
             >
               Todos
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${activeFilter === 'active' ? 'active' : ''}`}
-              onClick={() => setActiveFilter('active')}
+              onClick={() => {
+                setActiveFilter('active');
+                setPage(1);
+              }}
             >
               Activos
             </button>
             <button
               type="button"
               className={`filter-pill-btn ${activeFilter === 'inactive' ? 'active' : ''}`}
-              onClick={() => setActiveFilter('inactive')}
+              onClick={() => {
+                setActiveFilter('inactive');
+                setPage(1);
+              }}
             >
               Inactivos
             </button>
           </div>
 
           <button
-            onClick={fetchBrands}
+            onClick={() => refetch()}
             className="btn-icon"
             title="Recargar marcas"
           >
-            <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+            <RefreshCw size={16} className={isFetching ? 'animate-spin' : ''} />
           </button>
         </div>
       </div>
@@ -182,84 +295,24 @@ export const BrandsView: React.FC = () => {
         </div>
       )}
 
-      {/* Tabla */}
+      {/* Tabla con TanStack Table + Paginación 10 en 10 */}
       <div className="products-card-table">
-        <table className="products-table-clean">
-          <thead>
-            <tr>
-              <th style={{ width: '80px' }}>ID</th>
-              <th>Nombre de Marca</th>
-              <th>Descripción / Procedencia</th>
-              <th>Productos Asociados</th>
-              <th>Estado</th>
-              <th style={{ textAlign: 'right' }}>Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              <tr>
-                <td colSpan={6} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  Cargando marcas...
-                </td>
-              </tr>
-            ) : brands.length === 0 ? (
-              <tr>
-                <td colSpan={6} style={{ textAlign: 'center', padding: '2.5rem', color: '#64748b' }}>
-                  No se encontraron marcas registradas.
-                </td>
-              </tr>
-            ) : (
-              brands.map((b) => (
-                <tr key={b.id} className={!b.active ? 'row-inactive' : ''}>
-                  <td className="font-mono text-sm" style={{ color: '#64748b' }}>#{b.id}</td>
-                  <td style={{ fontWeight: 700, color: '#0f172a', fontSize: '1rem' }}>{b.name}</td>
-                  <td style={{ color: '#475569' }}>{b.description || '—'}</td>
-                  <td>
-                    <span className="badge-pill badge-green" style={{ background: '#eff6ff', color: '#2563eb', border: '1px solid #bfdbfe' }}>
-                      {b.products_count ?? 0} productos
-                    </span>
-                  </td>
-                  <td>
-                    {b.active ? (
-                      <span className="badge-pill badge-green">Activa</span>
-                    ) : (
-                      <span className="badge-pill badge-red">Inactiva</span>
-                    )}
-                  </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <div className="prod-action-btn-row">
-                      <button
-                        onClick={() => handleOpenEdit(b)}
-                        className="btn-tbl-edit"
-                        title="Editar marca"
-                      >
-                        <Edit2 size={14} />
-                        <span>Editar</span>
-                      </button>
-                      <button
-                        onClick={() => handleToggleActive(b)}
-                        className={b.active ? 'btn-tbl-deact' : 'btn-tbl-act'}
-                        title={b.active ? 'Desactivar marca' : 'Activar marca'}
-                      >
-                        {b.active ? (
-                          <>
-                            <XCircle size={14} />
-                            <span>Desactivar</span>
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle size={14} />
-                            <span>Activar</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+        <DataTable
+          data={brands}
+          columns={columns}
+          wrapClassName=""
+          tableClassName="products-table-clean"
+          isLoading={isLoading}
+          emptyMessage="No se encontraron marcas registradas."
+          getRowClassName={(b) => (!b.active ? 'row-inactive' : '')}
+        />
+        <PaginationControls
+          pagination={pagination}
+          currentCount={brands.length}
+          itemLabel="marcas"
+          isFetching={isFetching}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Modal Crear / Editar Marca */}
